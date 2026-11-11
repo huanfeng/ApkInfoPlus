@@ -9,6 +9,7 @@ pub mod locales;
 pub mod main_window;
 pub mod pages;
 pub mod rename;
+pub mod resources;
 pub mod settings;
 
 use windui::prelude::*;

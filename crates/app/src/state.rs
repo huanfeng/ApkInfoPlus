@@ -56,6 +56,8 @@ pub enum Msg {
     RulesUpdate(Result<(u32, bool), String>),
     /// 窗口级快捷键（`App::on_shortcut` 拿不到 ctx，转成消息执行）。
     Shortcut(crate::Shortcut),
+    /// 资源标签页的后台结果（索引、预览、导出），见 [`crate::ui::resources`]。
+    Res(crate::ui::resources::ResMsg),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +123,8 @@ pub struct Doc {
     // ---- 界面（每个文档记自己的，切换回来时还在原来的页）----
     pub tab: Signal<usize>,
     pub permission_filter: Signal<String>,
+    /// 「资源」标签页（打开该页时才建索引）。
+    pub res: crate::ui::resources::ResState,
 
     /// `ManuallyDrop`：进程退出时信号 arena（线程局部）可能先于状态销毁，那时再 dispose
     /// 会撞 TLS 已析构而 abort；只在 [`Doc::dispose`] 里手动回收。
@@ -157,6 +161,7 @@ impl Doc {
             libs: signal(Vec::new()),
             tab: signal(0),
             permission_filter: signal(String::new()),
+            res: crate::ui::resources::ResState::new(),
             // 占位，下面换成真正收集了信号的那个
             scope: RefCell::new(ManuallyDrop::new(SignalScope::new())),
         });
@@ -201,6 +206,7 @@ impl Doc {
         self.sig_state.set(SigState::Idle);
         self.sig_error.set(String::new());
         self.libs.set(Vec::new());
+        self.res.reset();
         *self.session.borrow_mut() = None;
     }
 
@@ -257,6 +263,8 @@ pub struct AppState {
     pub install: crate::ui::install::InstallState,
     pub rename: crate::ui::rename::RenameState,
     pub lib_detail: crate::ui::libs::DetailState,
+    /// 资源批量导出对话框（应用级，一次只开一个）。
+    pub res_export: crate::ui::resources::ExportDialogState,
     pub locales_dialog: crate::ui::locales::LocalesState,
     pub rules_update: crate::ui::libs::RulesUpdateState,
     pub download: crate::ui::settings::DownloadState,
@@ -284,6 +292,7 @@ impl AppState {
             install,
             rename: crate::ui::rename::RenameState::new(),
             lib_detail: crate::ui::libs::DetailState::new(),
+            res_export: crate::ui::resources::ExportDialogState::new(),
             locales_dialog: crate::ui::locales::LocalesState::new(),
             rules_update: crate::ui::libs::RulesUpdateState::new(),
             download: crate::ui::settings::DownloadState::new(),

@@ -45,6 +45,12 @@ pub fn svg(name: &str) -> &'static [u8] {
         "close_all" => include_bytes!("../assets/icons/close_all.svg"),
         "history" => include_bytes!("../assets/icons/history.svg"),
         "blocks" => include_bytes!("../assets/icons/blocks.svg"),
+        "image" => include_bytes!("../assets/icons/image.svg"),
+        "type" => include_bytes!("../assets/icons/type.svg"),
+        "pen_tool" => include_bytes!("../assets/icons/pen_tool.svg"),
+        "code" => include_bytes!("../assets/icons/code.svg"),
+        "square" => include_bytes!("../assets/icons/square.svg"),
+        "square_check" => include_bytes!("../assets/icons/square_check.svg"),
         _ => include_bytes!("../assets/icons/package.svg"),
     }
 }

@@ -795,6 +795,7 @@ pub fn load_sync(state: &AppState, path: PathBuf) -> u64 {
         }
         Err(e) => apply_parse_error(state, &doc, e.to_string()),
     }
+    crate::ui::resources::load_sync(&doc);
     if state.cfg(|c| c.enable_hash) {
         match apkinfo_core::hash::file_hashes(&path) {
             Ok((m, s)) => {
@@ -928,6 +929,7 @@ pub fn handle_msg(state: &AppState, ctx: &mut EventCtx, msg: Msg) {
             )),
             Err(e) => ctx.toast_err(tr!("icon.export_failed", error = e)),
         },
+        Msg::Res(m) => crate::ui::resources::on_msg(state, ctx, m),
         Msg::Devices(result) => crate::ui::install::on_devices(state, ctx, result),
         Msg::Install(m) => crate::ui::install::on_msg(state, ctx, m),
         Msg::Download(ev) => crate::ui::settings::on_download_event(state, ctx, ev),

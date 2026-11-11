@@ -84,6 +84,12 @@ pub fn build_tabs(state: &AppState, doc: Rc<Doc>, info: Rc<ApkInfo>) -> Element 
         icon("file_text"),
         text_info(state, info.clone()),
     ));
+    let res_tab = pages.len();
+    pages.push((
+        t!("tab.resources"),
+        icon("image"),
+        super::resources::page(state, &doc, res_tab),
+    ));
 
     // 标签数因归档包而变，选中索引越界时回到概览。
     let count = pages.len();
