@@ -122,6 +122,12 @@ impl<'a> IconRenderer<'a> {
         c.append_details();
     }
 
+    /// 单个 XML 文件反编译成文本：资源 ID 还原为 `@type/name`，与「导出原始文件」同一套写法。
+    pub fn decompile_xml(&mut self, path: &str) -> Option<String> {
+        let root = self.res.load_xml(path)?;
+        Some(original::to_text_xml(&self.res, &root))
+    }
+
     /// 「导出原始文件」的内容：位图原样返回；XML 反编译为文本；
     /// 引用了其它文件（adaptive-icon 的前景 / 背景等）时连同它们一起打成 zip。
     pub fn export_original(&mut self, c: &IconCandidate) -> Option<Vec<u8>> {
@@ -139,8 +145,13 @@ impl<'a> IconRenderer<'a> {
     }
 }
 
+/// XML 文件（二进制 AXML、App Bundle 的 protobuf 或文本）的根元素名；不是 XML 时为 `None`。
+pub fn xml_root_name(bytes: &[u8]) -> Option<String> {
+    xml::parse_root(bytes).map(|e| e.name)
+}
+
 /// 只读文件头取位图尺寸，不解码像素。
-pub(crate) fn bitmap_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+pub fn bitmap_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?

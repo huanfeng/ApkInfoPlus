@@ -20,6 +20,7 @@ pub mod load;
 pub mod manifest;
 pub mod model;
 pub mod reader;
+pub mod resbrowse;
 pub mod signature;
 pub mod tools;
 pub mod zip;

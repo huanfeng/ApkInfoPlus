@@ -113,3 +113,17 @@ impl ResourceInfo {
         format!("0x{:08x}", self.resource_id)
     }
 }
+
+/// 资源表里指向包内文件的一条值：某个资源在某个配置下的文件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceFile {
+    pub resource_id: u32,
+    pub type_name: String,
+    pub key_name: String,
+    /// 配置限定符（`night-xxhdpi-v26`），默认配置为空串。
+    pub qualifier: String,
+    /// 配置里的密度（0 = 未指定）。
+    pub density: u32,
+    /// 包内路径（App Bundle 带模块前缀）。
+    pub path: String,
+}

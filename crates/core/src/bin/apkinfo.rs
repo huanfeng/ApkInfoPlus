@@ -14,7 +14,7 @@ use apkinfo_core::apk::ApkReader;
 use apkinfo_core::axml;
 use apkinfo_core::model::ApkMeta;
 
-const USAGE: &str = "usage:\n  apkinfo <file.apk|file.aab>\n  apkinfo xml <file.apk> [entry]\n  apkinfo res <file.apk|file.aab>\n  apkinfo libs <file>";
+const USAGE: &str = "usage:\n  apkinfo <file.apk|file.aab>\n  apkinfo xml <file.apk> [entry]\n  apkinfo res <file.apk|file.aab>\n  apkinfo libs <file>\n  apkinfo files <file> [source]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -28,7 +28,9 @@ fn main() -> ExitCode {
         ["xml", apk, entry] => cmd_xml(apk, entry),
         ["res", apk] => cmd_res(apk),
         ["libs", file] => cmd_libs(file),
-        [apk] if !["xml", "res", "libs"].contains(apk) => cmd_badging(apk),
+        ["files", file] => cmd_files(file, None),
+        ["files", file, source] => cmd_files(file, Some(source)),
+        [apk] if !["xml", "res", "libs", "files"].contains(apk) => cmd_badging(apk),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -44,6 +46,40 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// 资源浏览索引：先列来源，再列选中来源（默认第一个）的每一项。
+fn cmd_files(path: &str, source: Option<&str>) -> Result<String, String> {
+    use apkinfo_core::resbrowse::{self, ResBrowser};
+    let path = std::path::Path::new(path);
+    let sources = resbrowse::sources(path)?;
+    let source = match source {
+        Some(name) => sources
+            .iter()
+            .find(|s| s.label == name)
+            .ok_or_else(|| format!("source not found: {name}"))?,
+        None => sources.first().ok_or("no source")?,
+    };
+    let browser = ResBrowser::open(path, source)?;
+    let mut out = String::new();
+    for s in &sources {
+        let _ = writeln!(out, "# source: {}", s.label);
+    }
+    for item in &browser.index.items {
+        let primary = item.primary();
+        let _ = writeln!(
+            out,
+            "{:?}\t{:?}\t{}\t{}\t[{}] {}\t{}",
+            item.area,
+            item.kind,
+            item.display_name(),
+            item.variants.len(),
+            primary.qualifier,
+            primary.path,
+            item.total_size()
+        );
+    }
+    Ok(out)
 }
 
 fn open(path: &str) -> Result<ApkReader, String> {

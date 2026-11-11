@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     axml::XmlElement,
-    model::{ApkMeta, ResourceInfo},
+    model::{ApkMeta, ResourceFile, ResourceInfo},
 };
 
 pub const MANIFEST: &str = "base/manifest/AndroidManifest.xml";
@@ -201,6 +201,112 @@ fn push_unique<T: PartialEq>(values: &mut Vec<T>, value: T) {
     if !values.contains(&value) {
         values.push(value);
     }
+}
+
+/// `Configuration`（Configuration.proto）转成目录限定符，覆盖常见字段，顺序同 aapt2。
+fn proto_qualifier(c: &Message<'_>) -> String {
+    let mut q: Vec<String> = Vec::new();
+    let pick = |field: u32, names: &[(u32, &str)]| {
+        let v = c.int(field)?;
+        names
+            .iter()
+            .find(|(k, _)| *k == v)
+            .map(|(_, n)| n.to_string())
+    };
+    if let Some(mcc) = c.int(1).filter(|v| *v != 0) {
+        q.push(format!("mcc{mcc}"));
+    }
+    if let Some(mnc) = c.int(2).filter(|v| *v != 0) {
+        q.push(format!("mnc{mnc:02}"));
+    }
+    if let Some(locale) = c.string(3).filter(|l| !l.is_empty()) {
+        q.push(locale_dir_name(locale));
+    }
+    q.extend(pick(4, &[(1, "ldltr"), (2, "ldrtl")]));
+    for (field, prefix) in [(9, "sw"), (7, "w"), (8, "h")] {
+        if let Some(dp) = c.int(field).filter(|v| *v != 0) {
+            q.push(format!("{prefix}{dp}dp"));
+        }
+    }
+    q.extend(pick(
+        10,
+        &[(1, "small"), (2, "normal"), (3, "large"), (4, "xlarge")],
+    ));
+    q.extend(pick(11, &[(1, "long"), (2, "notlong")]));
+    q.extend(pick(12, &[(1, "round"), (2, "notround")]));
+    q.extend(pick(13, &[(1, "widecg"), (2, "nowidecg")]));
+    q.extend(pick(14, &[(1, "highdr"), (2, "lowdr")]));
+    q.extend(pick(15, &[(1, "port"), (2, "land"), (3, "square")]));
+    q.extend(pick(
+        16,
+        &[
+            (2, "desk"),
+            (3, "car"),
+            (4, "television"),
+            (5, "appliance"),
+            (6, "watch"),
+            (7, "vrheadset"),
+        ],
+    ));
+    q.extend(pick(17, &[(1, "night"), (2, "notnight")]));
+    if let Some(d) = c.int(18).filter(|v| *v != 0) {
+        q.push(crate::arsc::density_qualifier(d));
+    }
+    if let Some(sdk) = c.int(24).filter(|v| *v != 0) {
+        q.push(format!("v{sdk}"));
+    }
+    q.join("-")
+}
+
+/// BCP-47 语言标签（`zh-CN`、`sr-Latn`）转目录名写法（`zh-rCN`、`b+sr+Latn`）。
+fn locale_dir_name(tag: &str) -> String {
+    let parts: Vec<&str> = tag.split(['-', '_']).collect();
+    match parts.as_slice() {
+        [lang] if lang.len() == 2 => (*lang).to_string(),
+        [lang, region] if lang.len() == 2 && region.len() == 2 => format!("{lang}-r{region}"),
+        _ => format!("b+{}", parts.join("+")),
+    }
+}
+
+/// App Bundle 一个模块里「值是文件」的资源条目，每个配置一条；路径带模块前缀。
+pub fn resource_files(bytes: &[u8], module: &str) -> Vec<ResourceFile> {
+    let mut out = Vec::new();
+    let Some(table) = Message::parse(bytes) else {
+        return out;
+    };
+    for package in table.repeated(2).filter_map(Message::parse) {
+        let package_id = package.message(1).and_then(|m| m.int(1)).unwrap_or(0);
+        for ty in package.repeated(3).filter_map(Message::parse) {
+            let (Some(type_id), Some(type_name)) =
+                (ty.message(1).and_then(|m| m.int(1)), ty.string(2))
+            else {
+                continue;
+            };
+            for entry in ty.repeated(3).filter_map(Message::parse) {
+                let entry_id = entry.message(1).and_then(|m| m.int(1)).unwrap_or(0);
+                for value in entry.repeated(6).filter_map(Message::parse) {
+                    let Some(path) = value
+                        .message(2)
+                        .and_then(|v| v.message(4))
+                        .and_then(|item| item.message(5))
+                        .and_then(|f| f.string(1).map(str::to_owned))
+                    else {
+                        continue;
+                    };
+                    let config = value.message(1);
+                    out.push(ResourceFile {
+                        resource_id: (package_id << 24) | (type_id << 16) | entry_id,
+                        type_name: type_name.to_owned(),
+                        key_name: entry.string(2).unwrap_or_default().to_owned(),
+                        qualifier: config.as_ref().map(proto_qualifier).unwrap_or_default(),
+                        density: config.as_ref().and_then(|c| c.int(18)).unwrap_or(0),
+                        path: format!("{module}/{path}"),
+                    });
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 资源路径相对于模块目录。图标渲染复用 APK 的引用解析，资源索引保留 ZIP 内的实际路径。
@@ -419,6 +525,54 @@ mod tests {
             application_icon: Some("@res/0x7f010000".into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn resource_files_carry_module_prefix_and_qualifiers() {
+        let mut night = int(17, 1);
+        night.extend(int(18, 480));
+        night.extend(int(24, 31));
+        let night_value = msg(&[
+            bytes(1, &night),
+            bytes(
+                2,
+                &bytes(4, &file_item("res/drawable-night-xxhdpi-v31/a.png")),
+            ),
+        ]);
+        let table = table(&[ty(
+            2,
+            "drawable",
+            &[entry(
+                5,
+                "a",
+                &[
+                    config_value("", 0, file_item("res/drawable/a.png")),
+                    config_value("zh-CN", 0, file_item("res/drawable-zh-rCN/a.png")),
+                    night_value,
+                ],
+            )],
+        )]);
+        let files = resource_files(&table, "feature");
+        let got: Vec<(&str, &str)> = files
+            .iter()
+            .map(|f| (f.qualifier.as_str(), f.path.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("", "feature/res/drawable/a.png"),
+                ("zh-rCN", "feature/res/drawable-zh-rCN/a.png"),
+                (
+                    "night-xxhdpi-v31",
+                    "feature/res/drawable-night-xxhdpi-v31/a.png"
+                ),
+            ]
+        );
+        assert_eq!(files[0].type_name, "drawable");
+        assert_eq!(files[0].key_name, "a");
+        assert_eq!(files[2].density, 480);
+        assert_eq!(locale_dir_name("sr-Latn"), "b+sr+Latn");
+        assert_eq!(locale_dir_name("en"), "en");
     }
 
     #[test]

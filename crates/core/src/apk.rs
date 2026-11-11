@@ -283,6 +283,12 @@ impl ApkReader {
         Some(info)
     }
 
+    /// 全部文件条目的（名字, 解压后大小），只读中央目录。
+    pub fn file_sizes(&self) -> Vec<(String, u64)> {
+        let mut archive = self.archive.lock().unwrap_or_else(|e| e.into_inner());
+        archive.file_sizes()
+    }
+
     /// 全部文件条目名（不含目录）。
     pub fn list_files(&self) -> Vec<String> {
         self.files.clone()

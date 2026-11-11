@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::axml::read_pool_string;
-use crate::model::ResourceInfo;
+use crate::model::{ResourceFile, ResourceInfo};
 use crate::reader::{ByteReader, Eof};
 
 #[derive(Debug, thiserror::Error)]
@@ -196,6 +196,20 @@ pub struct ResourceConfig {
     pub script: String,
     pub variant: String,
     pub density: u32,
+    /// 以下字段只用于拼配置限定符（[`qualifier`](Self::qualifier)），含义同 `ResTable_config`。
+    pub orientation: u8,
+    pub touchscreen: u8,
+    pub keyboard: u8,
+    pub navigation: u8,
+    pub input_flags: u8,
+    pub sdk_version: u16,
+    pub screen_layout: u8,
+    pub ui_mode: u8,
+    pub smallest_width_dp: u16,
+    pub width_dp: u16,
+    pub height_dp: u16,
+    pub screen_layout2: u8,
+    pub color_mode: u8,
 }
 
 impl ResourceConfig {
@@ -212,6 +226,122 @@ impl ResourceConfig {
             parts.push(&self.country);
         }
         parts.join("-")
+    }
+
+    /// 资源目录名里的配置限定符（`night-xxhdpi-v26`），顺序与写法同 aapt2；默认配置为空串。
+    pub fn qualifier(&self) -> String {
+        let mut q: Vec<String> = Vec::new();
+        if self.mcc != 0 {
+            q.push(format!("mcc{}", self.mcc));
+        }
+        if self.mnc != 0 {
+            q.push(format!("mnc{:02}", self.mnc));
+        }
+        if !self.language.is_empty() {
+            q.push(self.locale_qualifier());
+        }
+        let pick = |v: u8, names: &[(u8, &str)]| {
+            names
+                .iter()
+                .find(|(k, _)| *k == v)
+                .map(|(_, n)| n.to_string())
+        };
+        q.extend(pick(
+            self.screen_layout & 0xC0,
+            &[(0x40, "ldltr"), (0x80, "ldrtl")],
+        ));
+        if self.smallest_width_dp != 0 {
+            q.push(format!("sw{}dp", self.smallest_width_dp));
+        }
+        if self.width_dp != 0 {
+            q.push(format!("w{}dp", self.width_dp));
+        }
+        if self.height_dp != 0 {
+            q.push(format!("h{}dp", self.height_dp));
+        }
+        q.extend(pick(
+            self.screen_layout & 0x0F,
+            &[(1, "small"), (2, "normal"), (3, "large"), (4, "xlarge")],
+        ));
+        q.extend(pick(
+            self.screen_layout & 0x30,
+            &[(0x10, "notlong"), (0x20, "long")],
+        ));
+        q.extend(pick(
+            self.screen_layout2 & 0x03,
+            &[(1, "notround"), (2, "round")],
+        ));
+        q.extend(pick(
+            self.color_mode & 0x03,
+            &[(1, "nowidecg"), (2, "widecg")],
+        ));
+        q.extend(pick(self.color_mode & 0x0C, &[(4, "lowdr"), (8, "highdr")]));
+        q.extend(pick(
+            self.orientation,
+            &[(1, "port"), (2, "land"), (3, "square")],
+        ));
+        q.extend(pick(
+            self.ui_mode & 0x0F,
+            &[
+                (2, "desk"),
+                (3, "car"),
+                (4, "television"),
+                (5, "appliance"),
+                (6, "watch"),
+                (7, "vrheadset"),
+            ],
+        ));
+        q.extend(pick(
+            self.ui_mode & 0x30,
+            &[(0x10, "notnight"), (0x20, "night")],
+        ));
+        if self.density != 0 {
+            q.push(density_qualifier(self.density));
+        }
+        q.extend(pick(self.touchscreen, &[(1, "notouch"), (3, "finger")]));
+        q.extend(pick(
+            self.input_flags & 0x03,
+            &[(1, "keysexposed"), (2, "keyshidden"), (3, "keyssoft")],
+        ));
+        q.extend(pick(
+            self.keyboard,
+            &[(1, "nokeys"), (2, "qwerty"), (3, "12key")],
+        ));
+        q.extend(pick(
+            self.input_flags & 0x0C,
+            &[(4, "navexposed"), (8, "navhidden")],
+        ));
+        q.extend(pick(
+            self.navigation,
+            &[(1, "nonav"), (2, "dpad"), (3, "trackball"), (4, "wheel")],
+        ));
+        if self.sdk_version != 0 {
+            q.push(format!("v{}", self.sdk_version));
+        }
+        q.join("-")
+    }
+
+    /// 目录名里的语言部分：两字母且无脚本 / 变体时用旧写法 `zh-rCN`，否则 BCP-47 的 `b+sr+Latn`。
+    fn locale_qualifier(&self) -> String {
+        let simple = self.language.len() == 2
+            && self.script.is_empty()
+            && self.variant.is_empty()
+            && (self.country.is_empty() || self.country.len() == 2);
+        if simple {
+            return if self.country.is_empty() {
+                self.language.clone()
+            } else {
+                format!("{}-r{}", self.language, self.country)
+            };
+        }
+        let mut s = format!("b+{}", self.language);
+        for part in [&self.script, &self.country, &self.variant] {
+            if !part.is_empty() {
+                s.push('+');
+                s.push_str(part);
+            }
+        }
+        s
     }
 
     /// 读取 config；结束后游标位于 config 末尾（起点 + size）。
@@ -241,8 +371,28 @@ impl ResourceConfig {
             c.country = decode_locale_chars([country[0], country[1]], b'0');
         }
         if size >= 16 {
-            r.skip(2)?; // orientation + touchscreen
+            c.orientation = r.u8()?;
+            c.touchscreen = r.u8()?;
             c.density = r.u16()? as u32;
+        }
+        if size >= 20 {
+            c.keyboard = r.u8()?;
+            c.navigation = r.u8()?;
+            c.input_flags = r.u8()?;
+        }
+        if size >= 28 {
+            r.seek(start + 24);
+            c.sdk_version = r.u16()?;
+        }
+        if size >= 32 {
+            r.seek(start + 28);
+            c.screen_layout = r.u8()?;
+            c.ui_mode = r.u8()?;
+            c.smallest_width_dp = r.u16()?;
+        }
+        if size >= 36 {
+            c.width_dp = r.u16()?;
+            c.height_dp = r.u16()?;
         }
         if size >= 40 {
             r.seek(start + 36);
@@ -252,8 +402,29 @@ impl ResourceConfig {
             r.seek(start + 40);
             c.variant = ascii_non_nul(r.bytes(8)?);
         }
+        if size >= 50 {
+            r.seek(start + 48);
+            c.screen_layout2 = r.u8()?;
+            c.color_mode = r.u8()?;
+        }
         r.seek(start + size as usize);
         Ok(c)
+    }
+}
+
+/// 密度限定符：常见档位用名字，其余写成 `NNNdpi`。
+pub fn density_qualifier(density: u32) -> String {
+    match density {
+        120 => "ldpi".into(),
+        160 => "mdpi".into(),
+        213 => "tvdpi".into(),
+        240 => "hdpi".into(),
+        320 => "xhdpi".into(),
+        480 => "xxhdpi".into(),
+        640 => "xxxhdpi".into(),
+        0xFFFE => "anydpi".into(),
+        0xFFFF => "nodpi".into(),
+        d => format!("{d}dpi"),
     }
 }
 
@@ -590,6 +761,44 @@ impl ResourceTable {
         }
         results
     }
+
+    /// 全部「值是包内文件」的条目，每个配置一条；`is_file` 判断字符串值是否为存在的条目名。
+    pub fn resource_files(&self, is_file: impl Fn(&str) -> bool) -> Vec<ResourceFile> {
+        let mut out = Vec::new();
+        for package in &self.packages {
+            for spec in &package.type_specs {
+                let type_name = package.type_name(spec.id);
+                for cfg in &spec.configs {
+                    let qualifier = cfg.config.qualifier();
+                    for &(entry_index, ref entry) in &cfg.entries {
+                        let Some(v) = entry.value.filter(ResourceValue::is_string) else {
+                            continue;
+                        };
+                        let Some(path) = self.global_strings.get(v.data) else {
+                            continue;
+                        };
+                        if !is_file(&path) {
+                            continue;
+                        }
+                        out.push(ResourceFile {
+                            resource_id: (package.id << 24)
+                                | ((spec.id as u32) << 16)
+                                | entry_index,
+                            type_name: type_name.clone(),
+                            key_name: package
+                                .key_strings
+                                .get(entry.key_index)
+                                .unwrap_or_else(|| format!("key{entry_index}")),
+                            qualifier: qualifier.clone(),
+                            density: cfg.config.density,
+                            path,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// 合法 Android 资源路径。混淆 APK 的资源表可能含垃圾路径
@@ -900,6 +1109,35 @@ mod tests {
         let c = ResourceConfig::read(&mut r).unwrap();
         assert_eq!(r.pos(), c.size as usize);
         c
+    }
+
+    #[test]
+    fn qualifier_matches_aapt2_directory_names() {
+        let mut c = vec![0u8; 64];
+        c[0..4].copy_from_slice(&64u32.to_le_bytes());
+        c[8..10].copy_from_slice(b"zh");
+        c[10..12].copy_from_slice(b"CN");
+        c[12] = 2; // land
+        c[14..16].copy_from_slice(&480u16.to_le_bytes());
+        c[24..26].copy_from_slice(&26u16.to_le_bytes());
+        c[29] = 0x20 | 4; // night + television
+        c[30..32].copy_from_slice(&600u16.to_le_bytes());
+        assert_eq!(
+            read_config(&c).qualifier(),
+            "zh-rCN-sw600dp-land-television-night-xxhdpi-v26"
+        );
+
+        let mut c = vec![0u8; 64];
+        c[0..4].copy_from_slice(&64u32.to_le_bytes());
+        c[8..10].copy_from_slice(b"sr");
+        c[14..16].copy_from_slice(&0xFFFEu16.to_le_bytes());
+        c[36..40].copy_from_slice(b"Latn");
+        assert_eq!(read_config(&c).qualifier(), "b+sr+Latn-anydpi");
+
+        let mut c = vec![0u8; 16];
+        c[0..4].copy_from_slice(&16u32.to_le_bytes());
+        assert_eq!(read_config(&c).qualifier(), "");
+        assert_eq!(density_qualifier(400), "400dpi");
     }
 
     #[test]

@@ -1,0 +1,314 @@
+use super::export::sanitize_path;
+use super::*;
+
+const PLAIN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/resbrowse/plain.apk");
+const OBFUSCATED: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/testdata/resbrowse/obfuscated.apk"
+);
+
+fn open(path: &str) -> ResBrowser {
+    let path = Path::new(path);
+    let sources = sources(path).expect("sources");
+    ResBrowser::open(path, &sources[0]).expect("open")
+}
+
+fn item<'a>(b: &'a ResBrowser, name: &str) -> &'a ResItem {
+    b.index
+        .items
+        .iter()
+        .find(|i| i.display_name() == name)
+        .unwrap_or_else(|| panic!("no item {name}"))
+}
+
+/// 每个测试自己的临时目录（先清空）。
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("apkinfo-resbrowse-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+use std::path::PathBuf;
+
+#[test]
+fn plain_apk_lists_resources_by_name_with_variants() {
+    let b = open(PLAIN);
+    let logo = item(&b, "@drawable/logo");
+    assert_eq!(logo.kind, ResKind::Image);
+    let qualifiers: Vec<&str> = logo.variants.iter().map(|v| v.qualifier.as_str()).collect();
+    assert_eq!(qualifiers, ["night-v31", "mdpi-v4", "xxhdpi-v4"]);
+    assert_eq!(logo.primary().path, "res/drawable-xxhdpi-v4/logo.png");
+
+    assert_eq!(item(&b, "@drawable/vec").kind, ResKind::Vector);
+    assert_eq!(item(&b, "@drawable/box").kind, ResKind::Xml);
+    assert_eq!(item(&b, "@font/sans").kind, ResKind::Font);
+    assert_eq!(item(&b, "@raw/blob").kind, ResKind::Other);
+}
+
+#[test]
+fn files_outside_the_table_and_assets_are_listed() {
+    let b = open(PLAIN);
+    let stray = item(&b, "res/stray/extra.png");
+    assert_eq!(
+        (stray.area, stray.kind, stray.resource_id),
+        (Area::Res, ResKind::Image, None)
+    );
+
+    let assets: Vec<&str> = b
+        .index
+        .items
+        .iter()
+        .filter(|i| i.area == Area::Assets)
+        .map(|i| i.name.as_str())
+        .collect();
+    assert_eq!(
+        assets,
+        [
+            "data/config.json",
+            "fonts/b.ttf",
+            "fonts/extra/a.otf",
+            "readme.txt"
+        ]
+    );
+    assert_eq!(item(&b, "fonts/extra/a.otf").kind, ResKind::Font);
+}
+
+#[test]
+fn assets_listing_walks_one_directory_level() {
+    let b = open(PLAIN);
+    let root = b.index.assets_listing("");
+    assert_eq!(
+        root.dirs,
+        [("data".to_string(), 1), ("fonts".to_string(), 2)]
+    );
+    let names = |l: &DirListing| -> Vec<String> {
+        l.files
+            .iter()
+            .map(|&i| b.index.items[i].name.clone())
+            .collect()
+    };
+    assert_eq!(names(&root), ["readme.txt"]);
+    let fonts = b.index.assets_listing("fonts/");
+    assert_eq!(fonts.dirs, [("extra".to_string(), 1)]);
+    assert_eq!(names(&fonts), ["fonts/b.ttf"]);
+}
+
+#[test]
+fn obfuscated_names_show_resource_ids() {
+    let b = open(OBFUSCATED);
+    let logo = item(&b, "@drawable/0x7f020001");
+    assert_eq!(logo.kind, ResKind::Image);
+    assert_eq!(logo.variants.len(), 3);
+    assert_eq!(item(&b, "@drawable/0x7f020002").kind, ResKind::Vector);
+}
+
+#[test]
+fn extensionless_files_are_sniffed() {
+    assert_eq!(sniff_ext(b"\x89PNG\r\n\x1a\n...."), Some("png"));
+    assert_eq!(sniff_ext(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+    assert_eq!(
+        sniff_ext(&[0x03, 0x00, 0x08, 0x00, 0, 0, 0, 0]),
+        Some("xml")
+    );
+    assert_eq!(sniff_ext(b"OTTO"), Some("otf"));
+    assert_eq!(sniff_ext(b"hello"), None);
+}
+
+#[test]
+fn preview_and_single_exports() {
+    let b = open(PLAIN);
+    // 默认目录那份被 aapt2 去掉了需要新 API 的属性，完整的在 v21：预览默认就选它。
+    let vec = item(&b, "@drawable/vec").primary().path.clone();
+    assert_eq!(vec, "res/drawable-v21/vec.xml");
+    let xml = b.decompile_xml(&vec).expect("decompile");
+    assert!(xml.contains("<vector"), "{xml}");
+    assert!(xml.contains("@color/brand"), "{xml}");
+    assert!(b.render(&vec, 48).is_some());
+    assert!(b.export_svg(&vec).is_some_and(|s| s.contains("<svg")));
+    let raw = b.read("res/drawable-xxhdpi-v4/logo.png").unwrap();
+    assert_eq!(
+        b.export_png("res/drawable-xxhdpi-v4/logo.png", 512),
+        Some(raw)
+    );
+    assert_eq!(b.decompile_xml("assets/data/config.json"), None);
+}
+
+#[test]
+fn export_plan_restores_resource_directories() {
+    let b = open(OBFUSCATED);
+    let items: Vec<&ResItem> = b.index.items.iter().collect();
+    let plan = plan_export(
+        &items,
+        ExportOptions {
+            naming: Naming::ResourceName,
+            all_variants: true,
+        },
+    );
+    let targets: Vec<&str> = plan.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(
+        targets.contains(&"drawable-night-v31/0x7f020001.png"),
+        "{targets:?}"
+    );
+    assert!(
+        targets.contains(&"drawable-xxhdpi-v4/0x7f020001.png"),
+        "{targets:?}"
+    );
+    assert!(targets.contains(&"font/0x7f030000.ttf"), "{targets:?}");
+    assert!(targets.contains(&"assets/fonts/extra/a.otf"), "{targets:?}");
+
+    let primary_only = plan_export(
+        &items,
+        ExportOptions {
+            naming: Naming::OriginalPath,
+            all_variants: false,
+        },
+    );
+    assert_eq!(primary_only.len(), items.len());
+    assert!(primary_only.iter().all(|(src, dst)| src == dst));
+}
+
+#[test]
+fn export_plan_dedups_case_insensitively() {
+    let mk = |name: &str| ResItem {
+        area: Area::Res,
+        kind: ResKind::Image,
+        resource_id: None,
+        type_name: String::new(),
+        name: name.into(),
+        variants: vec![Variant {
+            qualifier: String::new(),
+            density: 0,
+            path: name.into(),
+            size: 1,
+        }],
+        ext: "png".into(),
+    };
+    let (a, b, c) = (mk("res/A.png"), mk("res/a.png"), mk("res/a.9.png"));
+    let plan = plan_export(
+        &[&a, &b, &c, &c],
+        ExportOptions {
+            naming: Naming::OriginalPath,
+            all_variants: true,
+        },
+    );
+    let targets: Vec<&str> = plan.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(
+        targets,
+        ["res/A.png", "res/a-1.png", "res/a.9.png", "res/a-1.9.png"]
+    );
+}
+
+#[test]
+fn package_paths_cannot_escape_the_target() {
+    assert_eq!(sanitize_path("../../etc/passwd"), "etc/passwd");
+    assert_eq!(sanitize_path("/abs/../x.png"), "abs/x.png");
+    assert_eq!(sanitize_path("a\\..\\b.png"), "a/b.png");
+    assert_eq!(sanitize_path("C:/x"), "C_/x");
+    assert_eq!(sanitize_path("../.."), "file");
+}
+
+#[test]
+fn export_to_directory_never_overwrites() {
+    let b = open(PLAIN);
+    let dir = temp_dir("dir");
+    std::fs::create_dir_all(dir.join("drawable")).unwrap();
+    std::fs::write(dir.join("drawable/vec.xml"), b"keep").unwrap();
+    let vec = item(&b, "@drawable/vec");
+    let plan = plan_export(
+        &[vec],
+        ExportOptions {
+            naming: Naming::ResourceName,
+            all_variants: false,
+        },
+    );
+    assert_eq!(
+        plan,
+        [(
+            "res/drawable-v21/vec.xml".to_string(),
+            "drawable-v21/vec.xml".to_string()
+        )]
+    );
+    let plan = vec![(
+        "res/drawable/vec.xml".to_string(),
+        "drawable/vec.xml".to_string(),
+    )];
+    let mut ticks = Vec::new();
+    let report = export_files(
+        &plan,
+        &Destination::Dir(dir.clone()),
+        |p| b.read(p),
+        |done, total| ticks.push((done, total)),
+    )
+    .unwrap();
+    assert_eq!(
+        report,
+        ExportReport {
+            written: 1,
+            failed: vec![]
+        }
+    );
+    assert_eq!(ticks, [(1, 1)]);
+    assert_eq!(
+        std::fs::read(dir.join("drawable/vec.xml")).unwrap(),
+        b"keep"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("drawable/vec-1.xml")).unwrap(),
+        b.read("res/drawable/vec.xml").unwrap()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_to_zip_and_report_missing_files() {
+    let b = open(PLAIN);
+    let dir = temp_dir("zip");
+    let out = dir.join("out.zip");
+    let plan = vec![
+        (
+            "assets/readme.txt".to_string(),
+            "assets/readme.txt".to_string(),
+        ),
+        ("missing/file".to_string(), "missing/file".to_string()),
+    ];
+    let report = export_files(
+        &plan,
+        &Destination::Zip(out.clone()),
+        |p| b.read(p),
+        |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(report.written, 1);
+    assert_eq!(report.failed, ["missing/file"]);
+    let mut zip = crate::zip::Archive::open_file(&out).unwrap();
+    assert_eq!(zip.file_names(), ["assets/readme.txt"]);
+    assert_eq!(zip.read("assets/readme.txt").unwrap(), b"root");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn archive_sources_put_base_first() {
+    use std::io::Write as _;
+    let dir = temp_dir("xapk");
+    let path = dir.join("app.apks");
+    let plain = std::fs::read(PLAIN).unwrap();
+    let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    let opts = zip::write::SimpleFileOptions::default();
+    for name in ["split_config.xxhdpi.apk", "base.apk", "toc.pb"] {
+        w.start_file(name, opts).unwrap();
+        w.write_all(&plain).unwrap();
+    }
+    w.finish().unwrap();
+
+    let list = sources(&path).unwrap();
+    let labels: Vec<&str> = list.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["base.apk", "split_config.xxhdpi.apk"]);
+    let split = ResBrowser::open(&path, &list[1]).unwrap();
+    assert!(split
+        .index
+        .items
+        .iter()
+        .any(|i| i.display_name() == "@drawable/logo"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
