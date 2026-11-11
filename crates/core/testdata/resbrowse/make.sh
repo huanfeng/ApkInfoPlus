@@ -9,12 +9,17 @@ cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 res=$work/res
-mkdir -p "$res"/drawable "$res"/drawable-mdpi "$res"/drawable-xxhdpi "$res"/drawable-night-v31 \
+mkdir -p "$res"/mipmap-anydpi-v26 "$res"/mipmap-xxhdpi "$res"/drawable "$res"/drawable-mdpi "$res"/drawable-xxhdpi "$res"/drawable-night-v31 \
   "$res"/font "$res"/raw "$res"/values "$work"/assets/fonts/extra "$work"/assets/data
 png() { printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\0\x05\0\x01\xff\x89\x99=\x1d\0\0\0\0IEND\xaeB`\x82'; }
 png > "$res"/drawable-mdpi/logo.png
 png > "$res"/drawable-xxhdpi/logo.png
 png > "$res"/drawable-night-v31/logo.png
+# 同一资源混着 anydpi 的 XML 与各密度 PNG（launcher 图标的常见形态）。
+png > "$res"/mipmap-xxhdpi/ic.png
+cat > "$res"/mipmap-anydpi-v26/ic.xml <<'X'
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@drawable/box"/><foreground android:drawable="@drawable/vec"/></adaptive-icon>
+X
 cat > "$res"/drawable/vec.xml <<'X'
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
   <path android:fillColor="@color/brand" android:pathData="M0,0h24v24h-24z"/>

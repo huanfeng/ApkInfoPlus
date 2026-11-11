@@ -63,6 +63,10 @@ pub struct Variant {
     pub path: String,
     /// 解压后大小。
     pub size: u64,
+    /// 本变体的分类：同一资源的变体可以格式不同（anydpi 的 XML + 各密度的 PNG）。
+    pub kind: ResKind,
+    /// 本变体文件格式的扩展名（不带点，小写）：路径里有就取路径的，没有时按文件头嗅探；未知为空串。
+    pub ext: String,
 }
 
 /// 列表里的一项。
@@ -78,7 +82,7 @@ pub struct ResItem {
     pub name: String,
     /// 至少一个，按密度从低到高、同密度按限定符排序。
     pub variants: Vec<Variant>,
-    /// 文件格式的扩展名（不带点，小写）：路径里有就取路径的，混淆后没有扩展名时按文件头嗅探；未知为空串。
+    /// [`primary`](Self::primary) 变体的扩展名（筛选、列表显示用；导出按各变体自己的）。
     pub ext: String,
 }
 
@@ -113,7 +117,16 @@ impl ResItem {
                     std::cmp::Reverse(v.qualifier.len()),
                 )
             })
-            .unwrap_or(&self.variants[0])
+            .expect("ResItem 至少有一个变体（ResIndex::build 保证）")
+    }
+
+    /// [`primary`](Self::primary) 在 `variants` 里的下标。
+    pub fn primary_index(&self) -> usize {
+        let p = self.primary();
+        self.variants
+            .iter()
+            .position(|v| std::ptr::eq(v, p))
+            .unwrap_or(0)
     }
 
     pub fn total_size(&self) -> u64 {
@@ -171,12 +184,13 @@ fn extension(path: &str) -> String {
 
 impl ResIndex {
     /// 建索引。`files`：包内全部条目与大小；`entries`：资源表里「值是文件」的条目；
-    /// `prefix`：模块前缀（App Bundle 为 `base/`，APK 为空串）；`read` 用来嗅探 drawable XML 的根元素。
+    /// `prefix`：模块前缀（App Bundle 为 `base/`，APK 为空串）；`read(路径, 最多字节数)` 读文件开头，
+    /// 用来认没有扩展名的文件与 drawable XML 的根元素。
     pub fn build(
         files: &[(String, u64)],
         entries: Vec<ResourceFile>,
         prefix: &str,
-        mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+        mut read: impl FnMut(&str, usize) -> Option<Vec<u8>>,
     ) -> Self {
         let sizes: HashMap<&str, u64> = files.iter().map(|(n, s)| (n.as_str(), *s)).collect();
         let mut by_id: BTreeMap<u32, ResItem> = BTreeMap::new();
@@ -203,6 +217,8 @@ impl ResIndex {
                 density: e.density,
                 path: e.path,
                 size,
+                kind: ResKind::Other,
+                ext: String::new(),
             });
         }
 
@@ -234,7 +250,16 @@ impl ResIndex {
                 (density_rank(a.density), &a.qualifier)
                     .cmp(&(density_rank(b.density), &b.qualifier))
             });
-            (item.kind, item.ext) = classify(item, &mut read);
+            let (type_name, area, mapped) = (
+                item.type_name.clone(),
+                item.area,
+                item.resource_id.is_some(),
+            );
+            for v in &mut item.variants {
+                (v.kind, v.ext) = classify(&type_name, area, mapped, &v.path, &mut read);
+            }
+            let p = item.primary();
+            (item.kind, item.ext) = (p.kind, p.ext.clone());
         }
         Self { items }
     }
@@ -274,39 +299,46 @@ fn single(area: Area, name: &str, path: &str, size: u64) -> ResItem {
             density: 0,
             path: path.to_string(),
             size,
+            kind: ResKind::Other,
+            ext: String::new(),
         }],
         ext: String::new(),
     }
 }
 
-/// 按扩展名分类，没有可识别的扩展名时读文件头；drawable / mipmap 的 XML 再看根元素，
-/// 区分矢量与其它 drawable。返回（分类, 扩展名）。
-fn classify(item: &ResItem, read: &mut impl FnMut(&str) -> Option<Vec<u8>>) -> (ResKind, String) {
-    let primary = &item.primary().path;
-    let mut ext = extension(primary);
-    let mut head = None;
-    let known = |e: &str| IMAGE_EXTS.contains(&e) || FONT_EXTS.contains(&e) || e == "xml";
-    if !known(&ext) && item.area == Area::Res {
-        head = read(primary);
-        if let Some(sniffed) = head.as_deref().and_then(sniff_ext) {
+/// 认文件头只读这么多字节。
+const HEAD_BYTES: usize = 64;
+/// 判断 drawable XML 是不是矢量时最多读这么多（更大的当普通 XML）。
+const XML_SNIFF_MAX: usize = 1024 * 1024;
+
+/// 一个文件的（分类, 扩展名）：先看扩展名，路径没有扩展名时才读文件头；
+/// drawable / mipmap 的 XML 再看根元素，区分矢量与其它 drawable。
+fn classify(
+    type_name: &str,
+    area: Area,
+    mapped: bool,
+    path: &str,
+    read: &mut impl FnMut(&str, usize) -> Option<Vec<u8>>,
+) -> (ResKind, String) {
+    let mut ext = extension(path);
+    if ext.is_empty() && area == Area::Res {
+        if let Some(sniffed) = read(path, HEAD_BYTES).as_deref().and_then(sniff_ext) {
             ext = sniffed.to_string();
         }
     }
     if IMAGE_EXTS.contains(&ext.as_str()) {
         return (ResKind::Image, ext);
     }
-    if FONT_EXTS.contains(&ext.as_str()) || item.type_name == "font" {
+    // font 类型下的 XML 是字族描述（font-family），归 XML 才能反编译查看。
+    if FONT_EXTS.contains(&ext.as_str()) || (type_name == "font" && ext != "xml") {
         return (ResKind::Font, ext);
     }
     if ext != "xml" {
         return (ResKind::Other, ext);
     }
-    let drawable = matches!(item.type_name.as_str(), "drawable" | "mipmap")
-        || (item.resource_id.is_none() && item.area == Area::Res);
+    let drawable = matches!(type_name, "drawable" | "mipmap") || (!mapped && area == Area::Res);
     if drawable {
-        let root = head
-            .or_else(|| read(primary))
-            .and_then(|b| icon::xml_root_name(&b));
+        let root = read(path, XML_SNIFF_MAX).and_then(|b| icon::xml_root_name(&b));
         if matches!(root.as_deref(), Some("vector" | "animated-vector")) {
             return (ResKind::Vector, ext);
         }
@@ -464,7 +496,7 @@ impl ResBrowser {
                 (String::new(), entries, resources)
             }
         };
-        let index = ResIndex::build(&files, entries, &prefix, |p| reader.read_file(p));
+        let index = ResIndex::build(&files, entries, &prefix, |p, n| reader.read_head(p, n));
         Self {
             reader,
             resources,
@@ -475,6 +507,29 @@ impl ResBrowser {
     /// 包内文件的原始字节。
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
         self.reader.read_file(path)
+    }
+
+    /// 导出用的文件内容：`decompile_xml` 时二进制 XML（APK 的 AXML、App Bundle 的 protobuf）
+    /// 反编译成文本，反编译失败或其它文件原样返回。
+    pub fn file_bytes(&self, path: &str, decompile_xml: bool) -> Option<Vec<u8>> {
+        let raw = self.read(path)?;
+        let compiled = crate::axml::is_binary_xml(&raw)
+            || (path.to_ascii_lowercase().ends_with(".xml") && !raw.starts_with(b"<"));
+        if decompile_xml && compiled {
+            if let Some(text) = self.decompile_xml(path) {
+                return Some(text.into_bytes());
+            }
+        }
+        Some(raw)
+    }
+
+    /// 全部资源的数量，按 [`Area`] 与 [`ResKind`] 分开（界面筛选按钮上的计数）。
+    pub fn counts(&self, area: Area) -> BTreeMap<ResKind, usize> {
+        let mut out = BTreeMap::new();
+        for item in self.index.items.iter().filter(|i| i.area == area) {
+            *out.entry(item.kind).or_default() += 1;
+        }
+        out
     }
 
     /// XML 反编译为文本（资源 ID 还原为名字）；assets 里的文本 XML 原样返回。

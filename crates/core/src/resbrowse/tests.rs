@@ -132,6 +132,13 @@ fn preview_and_single_exports() {
         Some(raw)
     );
     assert_eq!(b.decompile_xml("assets/data/config.json"), None);
+    let text = b.file_bytes(&vec, true).unwrap();
+    assert!(text.starts_with(b"<?xml"), "decompiled");
+    assert!(crate::axml::is_binary_xml(
+        &b.file_bytes(&vec, false).unwrap()
+    ));
+    assert_eq!(b.file_bytes("assets/readme.txt", true).unwrap(), b"root");
+    assert_eq!(b.counts(Area::Assets).get(&ResKind::Font), Some(&2));
 }
 
 #[test]
@@ -181,6 +188,8 @@ fn export_plan_dedups_case_insensitively() {
             density: 0,
             path: name.into(),
             size: 1,
+            kind: ResKind::Image,
+            ext: "png".into(),
         }],
         ext: "png".into(),
     };
@@ -206,6 +215,9 @@ fn package_paths_cannot_escape_the_target() {
     assert_eq!(sanitize_path("a\\..\\b.png"), "a/b.png");
     assert_eq!(sanitize_path("C:/x"), "C_/x");
     assert_eq!(sanitize_path("../.."), "file");
+    assert_eq!(sanitize_path("assets/con/nul.png"), "assets/con_/nul_.png");
+    assert_eq!(sanitize_path("res/COM1.tar.gz"), "res/COM1_.tar.gz");
+    assert_eq!(sanitize_path("res/console.png"), "res/console.png");
 }
 
 #[test]
@@ -281,6 +293,7 @@ fn export_to_zip_and_report_missing_files() {
     .unwrap();
     assert_eq!(report.written, 1);
     assert_eq!(report.failed, ["missing/file"]);
+    assert!(!dir.join("out.zip.part").exists(), "temp file renamed away");
     let mut zip = crate::zip::Archive::open_file(&out).unwrap();
     assert_eq!(zip.file_names(), ["assets/readme.txt"]);
     assert_eq!(zip.read("assets/readme.txt").unwrap(), b"root");
@@ -311,4 +324,37 @@ fn archive_sources_put_base_first() {
         .iter()
         .any(|i| i.display_name() == "@drawable/logo"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn variants_keep_their_own_format() {
+    let b = open(PLAIN);
+    let ic = item(&b, "@mipmap/ic");
+    let formats: Vec<(&str, ResKind, &str)> = ic
+        .variants
+        .iter()
+        .map(|v| (v.qualifier.as_str(), v.kind, v.ext.as_str()))
+        .collect();
+    assert_eq!(
+        formats,
+        [
+            ("xxhdpi-v4", ResKind::Image, "png"),
+            ("anydpi-v26", ResKind::Xml, "xml")
+        ]
+    );
+    // 整项跟随最优变体（anydpi），但按资源名导出时每个变体用自己的扩展名。
+    assert_eq!((ic.kind, ic.ext.as_str()), (ResKind::Xml, "xml"));
+    assert_eq!(ic.primary_index(), 1);
+    let plan = plan_export(
+        &[ic],
+        ExportOptions {
+            naming: Naming::ResourceName,
+            all_variants: true,
+        },
+    );
+    let targets: Vec<&str> = plan.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(
+        targets,
+        ["mipmap-xxhdpi-v4/ic.png", "mipmap-anydpi-v26/ic.xml"]
+    );
 }

@@ -261,9 +261,14 @@ fn proto_qualifier(c: &Message<'_>) -> String {
 /// BCP-47 语言标签（`zh-CN`、`sr-Latn`）转目录名写法（`zh-rCN`、`b+sr+Latn`）。
 fn locale_dir_name(tag: &str) -> String {
     let parts: Vec<&str> = tag.split(['-', '_']).collect();
+    // 与 APK 一样：没有脚本（4 个字母）/ 变体时用旧写法，地区可以是两字母或三位数字。
+    let is_region = |r: &str| {
+        (r.len() == 2 && r.bytes().all(|b| b.is_ascii_alphabetic()))
+            || (r.len() == 3 && r.bytes().all(|b| b.is_ascii_digit()))
+    };
     match parts.as_slice() {
-        [lang] if lang.len() == 2 => (*lang).to_string(),
-        [lang, region] if lang.len() == 2 && region.len() == 2 => format!("{lang}-r{region}"),
+        [lang] => (*lang).to_string(),
+        [lang, region] if is_region(region) => format!("{lang}-r{region}"),
         _ => format!("b+{}", parts.join("+")),
     }
 }
@@ -573,6 +578,8 @@ mod tests {
         assert_eq!(files[2].density, 480);
         assert_eq!(locale_dir_name("sr-Latn"), "b+sr+Latn");
         assert_eq!(locale_dir_name("en"), "en");
+        assert_eq!(locale_dir_name("es-419"), "es-r419");
+        assert_eq!(locale_dir_name("fil-PH"), "fil-rPH");
     }
 
     #[test]

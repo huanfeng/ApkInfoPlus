@@ -147,6 +147,17 @@ impl<R: Read + Seek> Archive<R> {
         Ok(buf)
     }
 
+    /// 只解压条目开头的至多 `n` 个字节（认文件格式用，不把整个大文件读进内存）。
+    pub fn read_head(&mut self, name: &str, n: usize) -> Result<Vec<u8>, ZipError> {
+        let real = self
+            .resolve_name(name)
+            .ok_or_else(|| ZipError::NotFound(name.to_string()))?;
+        let file = self.inner.by_name(&real)?;
+        let mut buf = Vec::with_capacity(n);
+        file.take(n as u64).read_to_end(&mut buf)?;
+        Ok(buf)
+    }
+
     /// 流式解压条目到 `dest`（自动创建父目录）。
     /// 条目名或目标路径含 `..` 时拒绝，防止 zip-slip 写出预期目录之外。
     pub fn extract_to(&mut self, name: &str, dest: impl AsRef<Path>) -> Result<(), ZipError> {

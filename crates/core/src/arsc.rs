@@ -234,8 +234,11 @@ impl ResourceConfig {
         if self.mcc != 0 {
             q.push(format!("mcc{}", self.mcc));
         }
-        if self.mnc != 0 {
-            q.push(format!("mnc{:02}", self.mnc));
+        match self.mnc {
+            0 => {}
+            // MNC_ZERO：真正的 00 号网络（0 已被「未指定」占用）。
+            0xFFFF => q.push("mnc00".into()),
+            mnc => q.push(format!("mnc{mnc:02}")),
         }
         if !self.language.is_empty() {
             q.push(self.locale_qualifier());
@@ -321,13 +324,10 @@ impl ResourceConfig {
         q.join("-")
     }
 
-    /// 目录名里的语言部分：两字母且无脚本 / 变体时用旧写法 `zh-rCN`，否则 BCP-47 的 `b+sr+Latn`。
+    /// 目录名里的语言部分：无脚本 / 变体时用旧写法（`zh-rCN`、`fil-rPH`、`es-r419`），
+    /// 否则 BCP-47 的 `b+sr+Latn`，同 aapt2。
     fn locale_qualifier(&self) -> String {
-        let simple = self.language.len() == 2
-            && self.script.is_empty()
-            && self.variant.is_empty()
-            && (self.country.is_empty() || self.country.len() == 2);
-        if simple {
+        if self.script.is_empty() && self.variant.is_empty() {
             return if self.country.is_empty() {
                 self.language.clone()
             } else {
@@ -777,7 +777,8 @@ impl ResourceTable {
                         let Some(path) = self.global_strings.get(v.data) else {
                             continue;
                         };
-                        if !is_file(&path) {
+                        // 字符串资源的值碰巧是某个条目名（`"assets/a.json"`）不算文件资源。
+                        if type_name == "string" || !is_file(&path) {
                             continue;
                         }
                         out.push(ResourceFile {

@@ -283,6 +283,12 @@ impl ApkReader {
         Some(info)
     }
 
+    /// 条目开头至多 `n` 个字节；不存在或解压失败返回 `None`。
+    pub fn read_head(&self, name: &str, n: usize) -> Option<Vec<u8>> {
+        let mut archive = self.archive.lock().unwrap_or_else(|e| e.into_inner());
+        archive.read_head(name, n).ok()
+    }
+
     /// 全部文件条目的（名字, 解压后大小），只读中央目录。
     pub fn file_sizes(&self) -> Vec<(String, u64)> {
         let mut archive = self.archive.lock().unwrap_or_else(|e| e.into_inner());

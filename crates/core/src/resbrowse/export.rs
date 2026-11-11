@@ -67,7 +67,7 @@ fn resource_name_path(item: &ResItem, v: &Variant) -> String {
                 format!("{}-{}", item.type_name, v.qualifier)
             };
             let ext = match file_extension(&v.path) {
-                "" if !item.ext.is_empty() => format!(".{}", item.ext),
+                "" if !v.ext.is_empty() => format!(".{}", v.ext),
                 e => e.to_string(),
             };
             format!("{dir}/{}{ext}", item.readable_name())
@@ -97,8 +97,24 @@ fn sanitize_segment(seg: &str) -> Option<String> {
             c => c,
         })
         .collect();
-    let s = s.trim_end_matches([' ', '.']).to_string();
-    (!s.is_empty() && s != "." && s != "..").then_some(s)
+    let mut s = s.trim_end_matches([' ', '.']).to_string();
+    if s.is_empty() || s == "." || s == ".." {
+        return None;
+    }
+    // Windows 设备名（`con`、`nul.png`、`com1`…）不能当文件或目录名：在名字主干后加 `_`。
+    let stem_len = s.find('.').unwrap_or(s.len());
+    if is_reserved_name(&s[..stem_len]) {
+        s.insert(stem_len, '_');
+    }
+    Some(s)
+}
+
+fn is_reserved_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && upper.as_bytes()[3].is_ascii_digit())
 }
 
 /// 包内路径 → 安全的相对路径（`/` 分隔）；全被丢弃时退回 `file`。
@@ -173,28 +189,50 @@ pub fn export_files(
             }
         }
         Destination::Zip(file) => {
-            let out =
-                std::fs::File::create(file).map_err(|e| format!("{}: {e}", file.display()))?;
-            let mut w = zip::ZipWriter::new(std::io::BufWriter::new(out));
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated)
-                .large_file(true);
-            for (i, (src, rel)) in plan.iter().enumerate() {
-                match read(src) {
-                    Some(bytes) => {
-                        w.start_file(rel.as_str(), opts)
-                            .map_err(|e| e.to_string())?;
-                        w.write_all(&bytes).map_err(|e| e.to_string())?;
-                        report.written += 1;
-                    }
-                    None => report.failed.push(src.clone()),
-                }
-                progress(i + 1, plan.len());
+            // 先写同目录下的临时文件，成功后再换上去：中途出错不会留下残缺的 zip，
+            // 也不会把用户选中的已有文件先截断。
+            let mut part = file.as_os_str().to_owned();
+            part.push(".part");
+            let part = PathBuf::from(part);
+            let result =
+                write_zip(plan, &part, &mut read, &mut progress, &mut report).and_then(|()| {
+                    std::fs::rename(&part, file).map_err(|e| format!("{}: {e}", file.display()))
+                });
+            if result.is_err() {
+                let _ = std::fs::remove_file(&part);
             }
-            w.finish().map_err(|e| e.to_string())?;
+            result?;
         }
     }
     Ok(report)
+}
+
+fn write_zip(
+    plan: &[(String, String)],
+    file: &Path,
+    read: &mut impl FnMut(&str) -> Option<Vec<u8>>,
+    progress: &mut impl FnMut(usize, usize),
+    report: &mut ExportReport,
+) -> Result<(), String> {
+    let out = std::fs::File::create(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut w = zip::ZipWriter::new(std::io::BufWriter::new(out));
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .large_file(true);
+    for (i, (src, rel)) in plan.iter().enumerate() {
+        match read(src) {
+            Some(bytes) => {
+                w.start_file(rel.as_str(), opts)
+                    .map_err(|e| e.to_string())?;
+                w.write_all(&bytes).map_err(|e| e.to_string())?;
+                report.written += 1;
+            }
+            None => report.failed.push(src.clone()),
+        }
+        progress(i + 1, plan.len());
+    }
+    w.finish().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
