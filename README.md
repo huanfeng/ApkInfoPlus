@@ -38,6 +38,11 @@ The interface follows the system language automatically — English unless a Chi
 **Icons**
 - Bitmap / VectorDrawable / adaptive-icon / layer-list / shape all rendered, switch among candidates, export PNG / SVG / raw file
 
+**Resources**
+- "res" restores `@type/name` from the resource table (readable even with obfuscated paths) and groups configuration variants; "Files" browses every entry by its zip directory
+- Preview images / vectors / binary XML (decompiled) / text, with copy; switch between splits or AAB modules
+- Export one or many (restore resource directories or keep package paths, optionally as a zip); right-click menus on rows and folders; resizable columns and split
+
 **Signature & checksums**
 - v1 (PKCS#7) and v2 / v3 / v3.1 (APK Signing Block) certificates: DN, serial number, validity, SHA-256 / SHA-1 / MD5 fingerprints, key algorithm and length
 - Background streaming MD5 / SHA1 of the file
