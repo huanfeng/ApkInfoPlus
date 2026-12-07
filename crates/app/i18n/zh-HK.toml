@@ -474,6 +474,7 @@ export_partial = "已匯出 {count} 個檔案到 {path}，{failed} 個失敗"
 [res.area]
 res = "res"
 assets = "assets"
+files = "檔案"
 
 [res.kind]
 all = "全部 {count}"

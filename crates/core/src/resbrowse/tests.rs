@@ -95,6 +95,72 @@ fn assets_listing_walks_one_directory_level() {
 }
 
 #[test]
+fn files_area_lists_every_zip_entry_by_path() {
+    let b = open(PLAIN);
+    let files: Vec<&str> = b
+        .index
+        .items
+        .iter()
+        .filter(|i| i.area == Area::Files)
+        .map(|i| i.name.as_str())
+        .collect();
+    assert_eq!(files.len(), 19, "包内 19 个条目全收：{files:?}");
+    assert!(files.windows(2).all(|w| w[0] < w[1]), "按路径排序");
+    for f in &files {
+        assert_eq!(item(&b, f).primary().path, *f, "名字即包内路径");
+    }
+}
+
+#[test]
+fn files_area_reuses_resource_classification() {
+    let b = open(PLAIN);
+    let kind = |p: &str| item(&b, p).kind;
+    // res / assets 里已经分过类的沿用结果（矢量要读根元素才认得出）。
+    assert_eq!(kind("res/drawable-v21/vec.xml"), ResKind::Vector);
+    assert_eq!(kind("res/drawable-mdpi-v4/logo.png"), ResKind::Image);
+    assert_eq!(kind("assets/fonts/b.ttf"), ResKind::Font);
+    // 其余按扩展名：清单是二进制 XML，可反编译查看。
+    assert_eq!(kind("AndroidManifest.xml"), ResKind::Xml);
+    assert_eq!(kind("resources.arsc"), ResKind::Other);
+}
+
+#[test]
+fn files_listing_walks_from_the_zip_root() {
+    let b = open(PLAIN);
+    let root = b.index.listing(Area::Files, "");
+    assert_eq!(
+        root.dirs,
+        [("assets".to_string(), 4), ("res".to_string(), 13)]
+    );
+    let names: Vec<&str> = root
+        .files
+        .iter()
+        .map(|&i| b.index.items[i].name.as_str())
+        .collect();
+    assert_eq!(names, ["AndroidManifest.xml", "resources.arsc"]);
+    let fonts = b.index.listing(Area::Files, "assets/fonts/");
+    assert_eq!(fonts.dirs, [("extra".to_string(), 1)]);
+}
+
+#[test]
+fn files_area_counts_and_exports_by_package_path() {
+    let b = open(PLAIN);
+    let total: usize = b.counts(Area::Files).values().sum();
+    assert_eq!(total, 19);
+    let manifest = item(&b, "AndroidManifest.xml");
+    let opts = export::ExportOptions {
+        naming: export::Naming::ResourceName,
+        all_variants: false,
+    };
+    let plan = export::plan_export(&[manifest], opts);
+    assert_eq!(plan[0].1, "AndroidManifest.xml");
+    let text = b
+        .decompile_xml("AndroidManifest.xml")
+        .expect("清单可反编译");
+    assert!(text.contains("<manifest"), "{text}");
+}
+
+#[test]
 fn obfuscated_names_show_resource_ids() {
     let b = open(OBFUSCATED);
     let logo = item(&b, "@drawable/0x7f020001");
@@ -152,7 +218,13 @@ fn preview_and_single_exports() {
 #[test]
 fn export_plan_restores_resource_directories() {
     let b = open(OBFUSCATED);
-    let items: Vec<&ResItem> = b.index.items.iter().collect();
+    // 文件区与 res / assets 指向同一批文件，界面上不会混在一起导出。
+    let items: Vec<&ResItem> = b
+        .index
+        .items
+        .iter()
+        .filter(|i| i.area != Area::Files)
+        .collect();
     let plan = plan_export(
         &items,
         ExportOptions {

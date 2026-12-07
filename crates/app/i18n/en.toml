@@ -473,6 +473,7 @@ export_partial = "Exported {count} files to {path}; {failed} failed"
 [res.area]
 res = "res"
 assets = "assets"
+files = "Files"
 
 [res.kind]
 all = "All {count}"

@@ -59,7 +59,7 @@ pub fn plan_export(items: &[&ResItem], opts: ExportOptions) -> Vec<(String, Stri
 fn resource_name_path(item: &ResItem, v: &Variant) -> String {
     match (item.area, item.resource_id) {
         (Area::Assets, _) => format!("assets/{}", item.name),
-        (Area::Res, None) => v.path.clone(),
+        (Area::Res, None) | (Area::Files, _) => v.path.clone(),
         (Area::Res, Some(_)) => {
             let dir = if v.qualifier.is_empty() {
                 item.type_name.clone()

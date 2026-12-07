@@ -51,6 +51,8 @@ pub enum ResKind {
 pub enum Area {
     Res,
     Assets,
+    /// 包内全部条目，按 zip 路径浏览（名字即完整路径）。
+    Files,
 }
 
 /// 资源在某个配置下的文件。
@@ -156,11 +158,12 @@ fn density_rank(density: u32) -> u32 {
 /// 一个来源的全部可浏览项。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResIndex {
-    /// `res/` 项（资源表里的按 类型 / 名字 排序，资源表外的文件排在后面），之后是 assets 项（按路径）。
+    /// `res/` 项（资源表里的按 类型 / 名字 排序，资源表外的文件排在后面），之后是 assets 项（按路径），
+    /// 最后是包内全部条目（[`Area::Files`]，按路径）。
     pub items: Vec<ResItem>,
 }
 
-/// assets 某个目录下的直接内容。
+/// assets / 包内某个目录下的直接内容。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DirListing {
     /// 子目录名与其下（递归）的文件数，按名字排序。
@@ -261,15 +264,45 @@ impl ResIndex {
             let p = item.primary();
             (item.kind, item.ext) = (p.kind, p.ext.clone());
         }
+
+        // 包内全部条目：res / assets 里分过类的沿用结果（矢量要读根元素，不重复读），
+        // 其余只看扩展名，没有扩展名时读文件头。
+        let known: HashMap<&str, (ResKind, &str)> = items
+            .iter()
+            .flat_map(|it| it.variants.iter())
+            .map(|v| (v.path.as_str(), (v.kind, v.ext.as_str())))
+            .collect();
+        let mut all: Vec<ResItem> = files
+            .iter()
+            .map(|(path, size)| {
+                let mut it = single(Area::Files, path, path, *size);
+                let (kind, ext) = match known.get(path.as_str()) {
+                    Some(&(k, e)) => (k, e.to_string()),
+                    None => classify_plain(path, &mut read),
+                };
+                it.variants[0].kind = kind;
+                it.variants[0].ext = ext.clone();
+                (it.kind, it.ext) = (kind, ext);
+                it
+            })
+            .collect();
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        items.extend(all);
         Self { items }
     }
 
     /// assets 下 `dir`（空串为根，否则以 `/` 结尾，如 `fonts/`）的直接子目录与文件。
     pub fn assets_listing(&self, dir: &str) -> DirListing {
+        self.listing(Area::Assets, dir)
+    }
+
+    /// `area` 里 `dir`（空串为根，否则以 `/` 结尾）的直接子目录与文件。
+    /// assets 相对 `assets/`，[`Area::Files`] 相对 zip 根。
+    pub fn listing(&self, area: Area, dir: &str) -> DirListing {
         let mut dirs: BTreeMap<String, usize> = BTreeMap::new();
         let mut files = Vec::new();
         for (i, item) in self.items.iter().enumerate() {
-            if item.area != Area::Assets {
+            if item.area != area {
                 continue;
             }
             let Some(rest) = item.name.strip_prefix(dir) else {
@@ -344,6 +377,30 @@ fn classify(
         }
     }
     (ResKind::Xml, ext)
+}
+
+/// 资源 / assets 以外的包内文件（清单、dex、so、签名文件…）：只按扩展名分，
+/// 没有扩展名时读文件头。不读 XML 根元素——这里的 XML 不会是 drawable。
+fn classify_plain(
+    path: &str,
+    read: &mut impl FnMut(&str, usize) -> Option<Vec<u8>>,
+) -> (ResKind, String) {
+    let mut ext = extension(path);
+    if ext.is_empty() {
+        if let Some(sniffed) = read(path, HEAD_BYTES).as_deref().and_then(sniff_ext) {
+            ext = sniffed.to_string();
+        }
+    }
+    let kind = if IMAGE_EXTS.contains(&ext.as_str()) {
+        ResKind::Image
+    } else if FONT_EXTS.contains(&ext.as_str()) {
+        ResKind::Font
+    } else if ext == "xml" {
+        ResKind::Xml
+    } else {
+        ResKind::Other
+    };
+    (kind, ext)
 }
 
 /// 按文件头认格式（混淆包常把 `res/` 下的文件名缩短成没有扩展名的 `res/gR`）。

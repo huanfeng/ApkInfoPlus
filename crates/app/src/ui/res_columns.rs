@@ -18,7 +18,7 @@ use windui::text::TextEngine;
 /// 列数：名字、配置、大小。
 pub const COLS: usize = 3;
 /// 默认权重：名字占大头。
-pub const DEFAULT_WEIGHTS: [f32; COLS] = [5.5, 1.8, 1.0];
+pub const DEFAULT_WEIGHTS: [f32; COLS] = [5.0, 1.3, 1.7];
 /// 每列至少这么宽（像素）。
 pub const MIN_COL_W: i32 = 48;
 /// 手柄向两侧扩出的命中宽度。

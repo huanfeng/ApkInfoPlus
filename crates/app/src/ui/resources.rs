@@ -93,14 +93,14 @@ pub struct ResState {
     pub sources: Signal<Vec<Source>>,
     pub source_label: Signal<String>,
     pub browser: Signal<Option<Arc<ResBrowser>>>,
-    /// 各区域（res / assets）× 分类的计数，下标同 [`KINDS`]。
-    counts: Signal<[[usize; 6]; 2]>,
-    /// 0 = res，1 = assets。
+    /// 各区域（res / assets / 文件）× 分类的计数，下标同 [`KINDS`]。
+    counts: Signal<[[usize; 6]; 3]>,
+    /// [`AREAS`] 的下标：0 = res，1 = assets，2 = 包内全部文件。
     pub area: Signal<usize>,
     /// [`KINDS`] 的下标。
     pub kind: Signal<usize>,
     pub query: Signal<String>,
-    /// assets 当前目录（空串为根，否则以 `/` 结尾）。
+    /// assets / 文件模式的当前目录（空串为根，否则以 `/` 结尾）。
     pub dir: Signal<String>,
     /// 当前列表（由 `query` 派生，见模块说明）。
     pub rows: Signal<Vec<ResRow>>,
@@ -160,7 +160,7 @@ impl ResState {
             sources: signal(Vec::new()),
             source_label: signal(String::new()),
             browser,
-            counts: signal([[0; 6]; 2]),
+            counts: signal([[0; 6]; 3]),
             area,
             kind,
             query,
@@ -183,7 +183,7 @@ impl ResState {
         self.sources.set(Vec::new());
         self.source_label.set(String::new());
         self.browser.set(None);
-        self.counts.set([[0; 6]; 2]);
+        self.counts.set([[0; 6]; 3]);
         self.dir.set(String::new());
         self.clear_selection();
         self.refresh();
@@ -224,14 +224,30 @@ fn kind_matches(filter: usize, kind: ResKind) -> bool {
         .is_none_or(|k| k == kind)
 }
 
+/// 分段的区域，下标即 `ResState::area`。
+const AREAS: [Area; 3] = [Area::Res, Area::Assets, Area::Files];
+
+fn area_of(i: usize) -> Area {
+    AREAS.get(i).copied().unwrap_or(Area::Res)
+}
+
+/// 按目录浏览的区域（没有搜索词时）。
+fn browses_dirs(area: Area) -> bool {
+    matches!(area, Area::Assets | Area::Files)
+}
+
+/// 面包屑里目录前面的根：assets 相对 `assets/`，文件模式相对 zip 根。
+fn dir_root(area: Area) -> &'static str {
+    match area {
+        Area::Assets => "assets/",
+        _ => "/",
+    }
+}
+
 fn filter_rows(index: &ResIndex, key: &FilterKey) -> Vec<ResRow> {
-    let area = if key.area == 1 {
-        Area::Assets
-    } else {
-        Area::Res
-    };
-    if area == Area::Assets && key.query.is_empty() {
-        let listing = index.assets_listing(&key.dir);
+    let area = area_of(key.area);
+    if browses_dirs(area) && key.query.is_empty() {
+        let listing = index.listing(area, &key.dir);
         let mut rows = Vec::new();
         if !key.dir.is_empty() {
             rows.push(ResRow::Up);
@@ -269,11 +285,11 @@ fn item_matches(item: &ResItem, query: &str) -> bool {
             .any(|v| v.path.to_lowercase().contains(query))
 }
 
-/// 当前列表里的全部资源（assets 目录模式下子目录里的也算），供「导出列表」用。
+/// 当前列表里的全部资源（目录模式下子目录里的也算），供「导出列表」用。
 fn listed_items(doc: &Doc) -> Vec<usize> {
     let r = &doc.res;
     let rows = r.rows.get();
-    let (dir, kind) = (r.dir.get(), r.kind.get());
+    let (dir, kind, area) = (r.dir.get(), r.kind.get(), area_of(r.area.get()));
     r.browser.with(|b| {
         let Some(b) = b else { return Vec::new() };
         let mut out = Vec::new();
@@ -283,7 +299,7 @@ fn listed_items(doc: &Doc) -> Vec<usize> {
                 ResRow::Dir(name, _) => {
                     let prefix = format!("{dir}{name}/");
                     out.extend(b.index.items.iter().enumerate().filter_map(|(i, it)| {
-                        (it.area == Area::Assets
+                        (it.area == area
                             && it.name.starts_with(&prefix)
                             && kind_matches(kind, it.kind))
                         .then_some(i)
@@ -406,10 +422,21 @@ fn build_preview(browser: &ResBrowser, it: &ResItem, item: usize, variant: usize
         let path = v.path.clone();
         let renderable = match v.kind {
             ResKind::Image | ResKind::Vector => true,
-            ResKind::Xml => {
-                matches!(it.type_name.as_str(), "drawable" | "mipmap")
-                    || (it.resource_id.is_none() && it.area == Area::Res)
-            }
+            ResKind::Xml => match it.area {
+                Area::Res => {
+                    matches!(it.type_name.as_str(), "drawable" | "mipmap")
+                        || it.resource_id.is_none()
+                }
+                // 文件模式不知道资源类型：res/ 下的 XML 都试着渲染，渲染不出来就只看源码。
+                // App Bundle 的路径前面还有模块名（`base/res/…`）。
+                Area::Files => {
+                    path.starts_with("res/")
+                        || path
+                            .split_once('/')
+                            .is_some_and(|(_, rest)| rest.starts_with("res/"))
+                }
+                Area::Assets => false,
+            },
             _ => false,
         };
         let image = renderable
@@ -471,8 +498,8 @@ fn apply_opened(doc: &Doc, result: Result<(Vec<Source>, usize, Arc<ResBrowser>),
                     .unwrap_or_default(),
             );
             r.sources.set(sources);
-            let mut counts = [[0usize; 6]; 2];
-            for (a, area) in [Area::Res, Area::Assets].into_iter().enumerate() {
+            let mut counts = [[0usize; 6]; 3];
+            for (a, area) in AREAS.into_iter().enumerate() {
                 let c = browser.counts(area);
                 for (k, kind) in KINDS.iter().enumerate() {
                     counts[a][k] = match kind {
@@ -656,14 +683,14 @@ fn kind_label_key(k: usize) -> &'static str {
 fn toolbar(state: &AppState, doc: &Rc<Doc>) -> Element {
     let r = &doc.res;
     let (area, kind, counts, query, dir) = (r.area, r.kind, r.counts, r.query, r.dir);
-    let area_chips = (0..2)
+    let area_chips = (0..AREAS.len())
         .map(|a| {
             let d = doc.clone();
             chip(
-                if a == 0 {
-                    t!("res.area.res")
-                } else {
-                    t!("res.area.assets")
+                match AREAS[a] {
+                    Area::Res => t!("res.area.res"),
+                    Area::Assets => t!("res.area.assets"),
+                    Area::Files => t!("res.area.files"),
                 },
                 move || area.get() == a,
                 move |_| {
@@ -678,7 +705,8 @@ fn toolbar(state: &AppState, doc: &Rc<Doc>) -> Element {
         .map(|k| {
             let d = doc.clone();
             // 计数随区域变：由搜索词派生，区域切换时一起刷新；文案用 `t!` 延迟到绘制时取。
-            let n = query.map(move |_| counts.with(|c| c[area.get().min(1)][k]) as i64);
+            let n =
+                query.map(move |_| counts.with(|c| c[area.get().min(AREAS.len() - 1)][k]) as i64);
             let label = t!(kind_label_key(k), count = n);
             chip(
                 label,
@@ -740,7 +768,7 @@ fn source_menu(state: &AppState, doc: &Rc<Doc>) -> Element {
         .visible_when(move || sources.with(|s| s.len() > 1))
 }
 
-/// assets 目录模式下的当前路径。
+/// 目录模式（assets / 文件）下的当前路径。
 fn breadcrumb(doc: &Rc<Doc>) -> Element {
     let r = &doc.res;
     let (area, query, dir) = (r.area, r.query, r.dir);
@@ -750,12 +778,16 @@ fn breadcrumb(doc: &Rc<Doc>) -> Element {
         .spacing(6)
         .child(Element::image_content(icons::gray("folder")).size(14, 14))
         .child(
-            Element::label(query.map(move |_| format!("assets/{}", dir.get())))
-                .font_size(12.5)
-                .font_family(mono_family())
-                .fg_role(Role::TextMuted),
+            Element::label(
+                query.map(move |_| format!("{}{}", dir_root(area_of(area.get())), dir.get())),
+            )
+            .font_size(12.5)
+            .font_family(mono_family())
+            .fg_role(Role::TextMuted),
         )
-        .visible_when(move || area.get() == 1 && query.with(|q| q.trim().is_empty()))
+        .visible_when(move || {
+            browses_dirs(area_of(area.get())) && query.with(|q| q.trim().is_empty())
+        })
 }
 
 fn kind_icon(kind: ResKind) -> (&'static str, Color) {
@@ -925,14 +957,14 @@ fn list_row(state: &AppState, doc: &Rc<Doc>, row: ResRow) -> Element {
                     path = primary.path.clone(),
                     count = item.variants.len() as i64
                 )
-            } else if item.resource_id.is_some() || item.area == Area::Assets {
+            } else if item.resource_id.is_some() || item.area != Area::Res {
                 primary.path.clone()
             } else {
                 String::new()
             };
-            // assets 的路径就在第二行，主列只放文件名。
+            // assets / 文件模式的路径就在第二行，主列只放文件名。
             let title = match item.area {
-                Area::Assets => item
+                Area::Assets | Area::Files => item
                     .name
                     .rsplit('/')
                     .next()
@@ -1293,10 +1325,11 @@ fn preview_body(state: &AppState, doc: &Rc<Doc>, p: &ResPreview) -> Element {
         format.push_str(&format!(" · {w}×{h}"));
     }
     format.push_str(&format!(" · {}", format_file_size(variant.size)));
-    let mut info = Element::col()
-        .width_match()
-        .spacing(4)
-        .child(info_row(t!("res.info.name"), item.display_name()));
+    let mut info = Element::col().width_match().spacing(4);
+    // 文件模式的名字就是路径，只列路径。
+    if item.area != Area::Files {
+        info = info.child(info_row(t!("res.info.name"), item.display_name()));
+    }
     if let Some(id) = item.resource_id {
         info = info.child(info_row(t!("res.info.id"), format!("0x{id:08x}")));
     }
@@ -1411,9 +1444,12 @@ fn preview_body(state: &AppState, doc: &Rc<Doc>, p: &ResPreview) -> Element {
                 }),
         );
     }
-    let name = item.display_name();
+    let (copy_label, name) = match item.area {
+        Area::Files => (t!("res.copy_path"), variant.path.clone()),
+        _ => (t!("res.copy_name"), item.display_name()),
+    };
     buttons = buttons.child(
-        Element::button(t!("res.copy_name"))
+        Element::button(copy_label)
             .small()
             .neutral()
             .outline_soft()
@@ -1493,7 +1529,10 @@ fn item_menu(state: &AppState, doc: &Rc<Doc>, i: usize) -> Vec<MenuItem> {
         items.push(export(tr!("action.export_svg"), Single::Svg));
     }
     items.push(MenuItem::separator());
-    items.push(copy(tr!("res.copy_name"), item.display_name()));
+    // 文件模式的名字就是路径，不重复给。
+    if item.area != Area::Files {
+        items.push(copy(tr!("res.copy_name"), item.display_name()));
+    }
     items.push(copy(tr!("res.copy_path"), v.path.clone()));
     items
 }

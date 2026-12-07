@@ -473,6 +473,7 @@ export_partial = "{count} 個のファイルを {path} にエクスポートし�
 [res.area]
 res = "res"
 assets = "assets"
+files = "ファイル"
 
 [res.kind]
 all = "すべて {count}"
