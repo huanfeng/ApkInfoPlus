@@ -965,9 +965,15 @@ fn list_row(state: &AppState, doc: &Rc<Doc>, row: ResRow) -> Element {
                 primary.qualifier.clone()
             };
             let (icon, color) = kind_icon(item.kind);
+            let menu = {
+                let st = state.clone();
+                let d = doc.clone();
+                move || item_menu(&st, &d, i)
+            };
             let st = state.clone();
             let d = doc.clone();
             base.on_click(move |_| select(&st, &d, i, usize::MAX))
+                .on_context_menu(menu)
                 .bg_when(move || {
                     if selected.get() == Some(i) {
                         SELECTED_BG
@@ -1451,6 +1457,45 @@ enum Single {
     File,
     Png,
     Svg,
+}
+
+/// 资源行的右键菜单：按类型给出导出项，再加复制资源名 / 路径。
+/// 每次右击现建，资源已不在（换了来源）时不弹。
+fn item_menu(state: &AppState, doc: &Rc<Doc>, i: usize) -> Vec<MenuItem> {
+    let Some(item) = doc.res.item(i) else {
+        return Vec::new();
+    };
+    let v = item.primary().clone();
+    let export = |label: String, mode: Single| {
+        let (st, d) = (state.clone(), doc.clone());
+        let (item, v) = (item.clone(), v.clone());
+        MenuItem::run(
+            label,
+            move |ctx| export_single(&st, &d, ctx, &item, &v, mode),
+            false,
+        )
+    };
+    let copy = |label: String, text: String| {
+        MenuItem::run(
+            label,
+            move |ctx| {
+                ctx.clipboard_set(&text);
+                ctx.toast_ok(tr!("action.copied", content = shorten(&text, 60)));
+            },
+            false,
+        )
+    };
+    let mut items = vec![export(tr!("res.export_file"), Single::File)];
+    if matches!(v.kind, ResKind::Image | ResKind::Vector) {
+        items.push(export(tr!("action.export_png"), Single::Png));
+    }
+    if v.kind == ResKind::Vector {
+        items.push(export(tr!("action.export_svg"), Single::Svg));
+    }
+    items.push(MenuItem::separator());
+    items.push(copy(tr!("res.copy_name"), item.display_name()));
+    items.push(copy(tr!("res.copy_path"), v.path.clone()));
+    items
 }
 
 /// 单项导出的默认文件名：资源名 + 扩展名；资源表外的文件用原文件名。
