@@ -20,7 +20,7 @@ use apkinfo_core::resbrowse::{
 use windui::core::EventCtx;
 use windui::prelude::*;
 
-use super::{mono_family, readonly_text_block, shorten, TAB_PAD};
+use super::{mono_family, readonly_text_block, res_columns, shorten, TAB_PAD};
 use crate::icons;
 use crate::state::{AppState, Doc, Msg};
 use crate::theme::{CARD_BLUE, CARD_GREEN, CARD_ORANGE, CARD_PURPLE};
@@ -28,7 +28,6 @@ use crate::theme::{CARD_BLUE, CARD_GREEN, CARD_ORANGE, CARD_PURPLE};
 /// 列表行高：两行文字（名字 + 路径）。
 const ROW_H: i32 = 44;
 /// 右侧预览栏宽度。
-const PREVIEW_W: i32 = 320;
 /// 预览渲染尺寸（矢量 / XML drawable）。
 const PREVIEW_SIZE: u32 = 256;
 /// 单项「导出 PNG」时矢量的边长。
@@ -565,12 +564,20 @@ pub fn page(state: &AppState, doc: &Rc<Doc>, tab_index: usize) -> Element {
         .child(toolbar(state, doc))
         .child(breadcrumb(doc))
         .child(
-            Element::row()
-                .width_match()
-                .weight(1.0)
-                .spacing(10)
-                .child(list(state, doc).weight(1.0))
-                .child(preview_panel(state, doc)),
+            // 列表与预览之间可拖；比例各文档共用，退出时写回配置。
+            Element::split_opts(
+                Axis::Horizontal,
+                list(state, doc).height_match(),
+                preview_panel(state, doc),
+                state.res_split_ratio,
+                SplitOpts {
+                    thickness: 10,
+                    min: crate::config::RES_SPLIT_RANGE.0,
+                    max: crate::config::RES_SPLIT_RANGE.1,
+                },
+            )
+            .width_match()
+            .weight(1.0),
         )
         .visible_when(move || browser.with(Option::is_some));
     // 懒加载挂在内层：`Element::tabs*` 会给每页的**根节点**另设 `visible_when`（按选中
@@ -775,32 +782,51 @@ fn icon_tile(name: &str, color: Color) -> Element {
 
 fn list(state: &AppState, doc: &Rc<Doc>) -> Element {
     let r = &doc.res;
+    let weights = state.res_col_weights;
+    let on_resized: res_columns::OnResized = {
+        let st = state.clone();
+        Rc::new(move |w: &[f32]| {
+            let w = w.to_vec();
+            st.update_config(|c| c.res_col_weights = w);
+        })
+    };
+    let head = |title: windui::i18n::Message, col: usize| {
+        col_cell(
+            weights,
+            col,
+            Element::label(title)
+                .font_size(12.0)
+                .fg_role(Role::TextMuted)
+                .max_lines(1)
+                .truncate(Truncate::End),
+        )
+    };
+    let handle = |boundary: usize| {
+        Element::leaf()
+            .height_match()
+            .widget(res_columns::ColHandle::new(
+                weights,
+                boundary,
+                on_resized.clone(),
+            ))
+    };
     let header = Element::row()
         .width_match()
         .height(28)
         .padding_xy(10, 0)
         .cross(Align::Center)
-        .spacing(10)
         .bg_role(Role::SurfaceAlt)
-        .child(Element::leaf().width(18 + 30 + 10))
         .child(
-            Element::label(t!("res.col.name"))
-                .font_size(12.0)
-                .fg_role(Role::TextMuted)
-                .weight(1.0),
+            Element::row()
+                .width(LEAD_W)
+                .cross(Align::Center)
+                .child(check_all(doc)),
         )
-        .child(
-            Element::label(t!("res.col.config"))
-                .font_size(12.0)
-                .fg_role(Role::TextMuted)
-                .width(130),
-        )
-        .child(
-            Element::label(t!("res.col.size"))
-                .font_size(12.0)
-                .fg_role(Role::TextMuted)
-                .width(72),
-        );
+        .child(head(t!("res.col.name"), 0))
+        .child(handle(0))
+        .child(head(t!("res.col.config"), 1))
+        .child(handle(1))
+        .child(head(t!("res.col.size"), 2));
     let body = {
         let st = state.clone();
         let d = doc.clone();
@@ -828,12 +854,13 @@ fn list(state: &AppState, doc: &Rc<Doc>) -> Element {
 
 fn list_row(state: &AppState, doc: &Rc<Doc>, row: ResRow) -> Element {
     let r = &doc.res;
+    let weights = state.res_col_weights;
+    // 列与列之间不留 spacing（间距在单元格右内边距里），否则与带零宽手柄的表头对不齐。
     let base = Element::row()
         .width_match()
         .height(ROW_H)
         .padding_xy(10, 0)
         .cross(Align::Center)
-        .spacing(10)
         .clickable();
     match row {
         ResRow::Up => {
@@ -848,8 +875,10 @@ fn list_row(state: &AppState, doc: &Rc<Doc>, row: ResRow) -> Element {
                 });
                 d.res.refresh();
             })
-            .child(Element::leaf().width(18))
-            .child(icon_tile("chevron_left", icons::ICON_GRAY))
+            .child(lead(
+                Element::leaf().width(18),
+                icon_tile("chevron_left", icons::ICON_GRAY),
+            ))
             .child(Element::label(t!("res.up")).weight(1.0))
         }
         ResRow::Dir(name, n) => {
@@ -859,19 +888,29 @@ fn list_row(state: &AppState, doc: &Rc<Doc>, row: ResRow) -> Element {
                 d.res.dir.update(|dir| *dir = format!("{dir}{sub}/"));
                 d.res.refresh();
             })
-            .child(Element::leaf().width(18))
-            .child(icon_tile("folder", CARD_ORANGE))
-            .child(
+            .child(lead(
+                Element::leaf().width(18),
+                icon_tile("folder", CARD_ORANGE),
+            ))
+            .child(col_cell(
+                weights,
+                0,
                 Element::label(name.to_string())
                     .font_family(mono_family())
                     .font_size(12.5)
-                    .weight(1.0),
-            )
+                    .max_lines(1)
+                    .truncate(Truncate::End),
+            ))
+            // 文件数横跨配置、大小两列。
             .child(
                 Element::label(t!("res.files_count", count = n as i64))
                     .font_size(12.0)
                     .fg_role(Role::TextMuted)
-                    .width(130 + 10 + 72),
+                    .max_lines(1)
+                    .truncate(Truncate::End)
+                    .weight_when(move || {
+                        res_columns::weight(weights, 1) + res_columns::weight(weights, 2)
+                    }),
             )
         }
         ResRow::Item(i) => {
@@ -901,7 +940,7 @@ fn list_row(state: &AppState, doc: &Rc<Doc>, row: ResRow) -> Element {
                     .to_string(),
                 Area::Res => item.display_name(),
             };
-            let mut name_col = Element::col().weight(1.0).spacing(1).child(
+            let mut name_col = Element::col().width_match().spacing(1).child(
                 Element::label(title)
                     .font_family(mono_family())
                     .font_size(12.5)
@@ -936,25 +975,112 @@ fn list_row(state: &AppState, doc: &Rc<Doc>, row: ResRow) -> Element {
                         Color::rgba(0, 0, 0, 0)
                     }
                 })
-                .child(check_box(checked, i))
-                .child(icon_tile(icon, color))
-                .child(name_col)
-                .child(
+                .child(lead(check_box(checked, i), icon_tile(icon, color)))
+                .child(col_cell(weights, 0, name_col))
+                .child(col_cell(
+                    weights,
+                    1,
                     Element::label(qualifier)
                         .font_size(12.0)
                         .fg_role(Role::TextMuted)
                         .max_lines(1)
-                        .truncate(Truncate::End)
-                        .width(130),
-                )
-                .child(
+                        .truncate(Truncate::End),
+                ))
+                .child(col_cell(
+                    weights,
+                    2,
                     Element::label(format_file_size(primary.size))
                         .font_size(12.0)
                         .fg_role(Role::TextMuted)
-                        .width(72),
-                )
+                        .max_lines(1)
+                        .truncate(Truncate::End),
+                ))
         }
     }
+}
+
+/// 行首固定宽的前导格（勾选框 + 图标）宽度，含与名字列的间距。表头留同样宽的空位。
+const LEAD_W: i32 = 18 + 10 + 30 + 10;
+/// 列与列之间的间距。
+const COL_GAP: i32 = 10;
+
+fn lead(first: Element, icon: Element) -> Element {
+    Element::row()
+        .width(LEAD_W)
+        .cross(Align::Center)
+        .spacing(10)
+        .child(first)
+        .child(icon)
+}
+
+/// 第 `col` 列的单元格：按共享权重分宽，列间距 10px 由两侧单元格各出 5px。
+/// 内容不贴分界：表头手柄命中区（分界左右各 4px）不能被后一列的标签抢走。
+fn col_cell(weights: Signal<Vec<f32>>, col: usize, content: Element) -> Element {
+    let left = if col == 0 { 0 } else { COL_GAP / 2 };
+    let right = if col + 1 == res_columns::COLS {
+        0
+    } else {
+        COL_GAP / 2
+    };
+    Element::col()
+        .padding_edges(Insets::new(left, 0, right, 0))
+        .weight_when(move || res_columns::weight(weights, col))
+        .child(content.width_match())
+}
+
+/// 表头三态勾选框：管的是**当前列出**的资源。全部已勾 → 点击取消这些；否则勾上全部。
+fn check_all(doc: &Rc<Doc>) -> Element {
+    let (checked, rows) = (doc.res.checked, doc.res.rows);
+    let listed = move || -> Vec<usize> {
+        rows.with(|r| {
+            r.iter()
+                .filter_map(|r| match r {
+                    ResRow::Item(i) => Some(*i),
+                    _ => None,
+                })
+                .collect()
+        })
+    };
+    // 0 = 一个没勾，1 = 部分，2 = 全部（列表里没有资源时算 0）。
+    let state = move || {
+        let items = listed();
+        let n = checked.with(|s| items.iter().filter(|i| s.contains(i)).count());
+        match n {
+            0 => 0,
+            n if n == items.len() => 2,
+            _ => 1,
+        }
+    };
+    let icon = |name: &str, color: Option<Color>, want: u8| {
+        let content = match color {
+            Some(c) => icons::content(name, c),
+            None => icons::gray(name),
+        };
+        Element::image_content(content)
+            .size(18, 18)
+            .visible_when(move || state() == want)
+    };
+    Element::stack()
+        .size(18, 18)
+        .clickable()
+        .tooltip(t!("res.select_all"))
+        .enabled_when(move || rows.with(|r| r.iter().any(|r| matches!(r, ResRow::Item(_)))))
+        .on_click(move |_| {
+            let items = listed();
+            let all = state() == 2;
+            checked.update(|s| {
+                if all {
+                    for i in &items {
+                        s.remove(i);
+                    }
+                } else {
+                    s.extend(items);
+                }
+            });
+        })
+        .child(icon("square", None, 0))
+        .child(icon("square_minus", Some(CARD_BLUE), 1))
+        .child(icon("square_check", Some(CARD_BLUE), 2))
 }
 
 /// 行首勾选框（不用 `Element::checkbox`：它要每行一个 `Signal<bool>`，虚拟列表滚动时会反复创建）。
@@ -985,31 +1111,10 @@ fn check_box(checked: Signal<BTreeSet<usize>>, i: usize) -> Element {
 fn bottom_bar(state: &AppState, doc: &Rc<Doc>) -> Element {
     let r = &doc.res;
     let (checked, rows) = (r.checked, r.rows);
-    let select_all = {
-        let d = doc.clone();
-        Element::button(t!("res.select_all"))
-            .small()
-            .neutral()
-            .outline_soft()
-            .on_click(move |_| {
-                let all: BTreeSet<usize> = d
-                    .res
-                    .rows
-                    .get()
-                    .into_iter()
-                    .filter_map(|r| match r {
-                        ResRow::Item(i) => Some(i),
-                        _ => None,
-                    })
-                    .collect();
-                d.res.checked.update(|s| s.extend(all));
-            })
-    };
-    let clear = Element::button(t!("res.clear_selection"))
-        .small()
-        .neutral()
-        .outline_soft()
-        .enabled_when(move || checked.with(|s| !s.is_empty()))
+    // 全选 / 取消在表头勾选框上；这里只留「清除」（含列表外的勾选），有勾选时才显示。
+    let clear = Element::link(t!("res.clear_selection"))
+        .font_size(12.5)
+        .visible_when(move || checked.with(|s| !s.is_empty()))
         .on_click(move |_| checked.set(BTreeSet::new()));
     let export_listed = {
         let st = state.clone();
@@ -1035,11 +1140,12 @@ fn bottom_bar(state: &AppState, doc: &Rc<Doc>) -> Element {
                 open_export_dialog(&st, &d, items);
             })
     };
-    Element::flow()
+    // 单行：窄窗口下计数文字截断，按钮不折行（折行会再吃掉一行列表）。
+    Element::row()
         .width_match()
         .padding_xy(10, 8)
         .spacing(8)
-        .run_spacing(6)
+        .cross(Align::Center)
         .child(
             Element::label(t!(
                 "res.selection",
@@ -1048,9 +1154,11 @@ fn bottom_bar(state: &AppState, doc: &Rc<Doc>) -> Element {
                     rows.map(|r| r.iter().filter(|r| matches!(r, ResRow::Item(_))).count() as i64)
             ))
             .font_size(12.5)
-            .fg_role(Role::TextMuted),
+            .fg_role(Role::TextMuted)
+            .max_lines(1)
+            .truncate(Truncate::End)
+            .weight(1.0),
         )
-        .child(select_all)
         .child(clear)
         .child(export_listed)
         .child(export_checked)
@@ -1080,8 +1188,7 @@ fn preview_panel(state: &AppState, doc: &Rc<Doc>) -> Element {
         Element::host_signal(preview, move |p: Rc<ResPreview>| preview_body(&st, &d, &p))
     };
     Element::col()
-        .width(PREVIEW_W)
-        .height_match()
+        .fill()
         .corner(8.0)
         .border_role(Role::Border, 1)
         .padding(10)

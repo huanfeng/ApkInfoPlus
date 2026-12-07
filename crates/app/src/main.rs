@@ -208,6 +208,10 @@ fn main() {
             if (st.cfg(|c| c.sidebar_ratio) - ratio).abs() > 0.001 {
                 st.update_config(|c| c.sidebar_ratio = ratio);
             }
+            let res_ratio = st.res_split_ratio.get();
+            if (st.cfg(|c| c.res_split_ratio) - res_ratio).abs() > 0.001 {
+                st.update_config(|c| c.res_split_ratio = res_ratio);
+            }
             true
         });
     }

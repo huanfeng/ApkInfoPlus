@@ -253,6 +253,10 @@ pub struct AppState {
     pub reveal_active: Signal<u64>,
     /// 左侧文件列表占窗口宽度的比例（分隔条可拖，退出时写回配置）。
     pub sidebar_ratio: Signal<f32>,
+    /// 资源页列表 / 预览分栏比例（各文档共用，退出时写回配置）。
+    pub res_split_ratio: Signal<f32>,
+    /// 资源列表三列的宽度权重（各文档共用，拖完即存）。
+    pub res_col_weights: Signal<Vec<f32>>,
 
     // ---- 设置派生（界面即时跟随）----
     pub enable_hash: Signal<bool>,
@@ -284,6 +288,13 @@ impl AppState {
     pub fn new(config: Config, tx: Sender<Msg>, theme: ThemeHandle, locale: LocaleHandle) -> Self {
         let title_width = config.title_width;
         let sidebar_ratio = config.sidebar_ratio.clamp(0.12, 0.5);
+        let (lo, hi) = crate::config::RES_SPLIT_RANGE;
+        let res_split_ratio = if config.res_split_ratio.is_finite() {
+            config.res_split_ratio.clamp(lo, hi)
+        } else {
+            crate::config::RES_SPLIT_DEFAULT
+        };
+        let res_col_weights = crate::ui::res_columns::normalize(&config.res_col_weights);
         let enable_hash = config.enable_hash;
         let enable_signature = config.enable_signature;
         let install = crate::ui::install::InstallState::new(&config);
@@ -307,6 +318,8 @@ impl AppState {
             sidebar_filter: signal(String::new()),
             reveal_active: signal(0),
             sidebar_ratio: signal(sidebar_ratio),
+            res_split_ratio: signal(res_split_ratio),
+            res_col_weights: signal(res_col_weights),
             enable_hash: signal(enable_hash),
             enable_signature: signal(enable_signature),
             config: Rc::new(RefCell::new(config)),

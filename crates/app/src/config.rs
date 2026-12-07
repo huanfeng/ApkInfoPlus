@@ -88,6 +88,10 @@ pub struct Config {
     pub window_height: i32,
     /// 左侧文件列表占窗口宽度的比例（分隔条可拖）。
     pub sidebar_ratio: f32,
+    /// 资源页：资源列表占列表 + 预览总宽的比例（分隔条可拖）。
+    pub res_split_ratio: f32,
+    /// 资源页：名字 / 配置 / 大小三列的宽度权重（表头可拖）；空表示默认。
+    pub res_col_weights: Vec<f32>,
     /// 上次打开的目录，文件对话框从这里开始。
     pub last_dir: String,
     /// 最近打开的文件（最新在前，最多 15 条）。
@@ -98,6 +102,11 @@ pub struct Config {
     pub install_replace: bool,
     pub install_grant: bool,
 }
+
+/// 资源页列表默认占 64%：小窗口下预览面板也够看，列表不至于挤成一条。
+pub const RES_SPLIT_DEFAULT: f32 = 0.64;
+/// 资源页分栏比例的上下限（两栏都不能拖没）。
+pub const RES_SPLIT_RANGE: (f32, f32) = (0.35, 0.8);
 
 impl Default for Config {
     fn default() -> Self {
@@ -116,6 +125,8 @@ impl Default for Config {
             window_width: 1180,
             window_height: 760,
             sidebar_ratio: 0.22,
+            res_split_ratio: RES_SPLIT_DEFAULT,
+            res_col_weights: Vec::new(),
             last_dir: String::new(),
             recent_files: Vec::new(),
             install_allow_test: false,

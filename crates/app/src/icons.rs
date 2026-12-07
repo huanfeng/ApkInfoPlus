@@ -51,6 +51,7 @@ pub fn svg(name: &str) -> &'static [u8] {
         "code" => include_bytes!("../assets/icons/code.svg"),
         "square" => include_bytes!("../assets/icons/square.svg"),
         "square_check" => include_bytes!("../assets/icons/square_check.svg"),
+        "square_minus" => include_bytes!("../assets/icons/square_minus.svg"),
         _ => include_bytes!("../assets/icons/package.svg"),
     }
 }
