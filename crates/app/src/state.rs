@@ -51,6 +51,8 @@ pub enum Msg {
     Exported(Result<PathBuf, String>),
     Devices(Result<Vec<apkinfo_core::adb::AdbDevice>, String>),
     Install(crate::ui::install::InstallMsg),
+    /// 无线调试 `adb pair` / `adb connect` 的结果。
+    Wireless(crate::ui::wireless::WirelessMsg),
     Download(apkinfo_core::tools::DownloadEvent),
     /// 设置里「检查更新」LibChecker 规则的结果：(上游版本, 是否换上了新规则)。
     RulesUpdate(Result<(u32, bool), String>),

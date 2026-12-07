@@ -109,6 +109,8 @@ pub struct InstallState {
     pub split_scope: Rc<RefCell<std::mem::ManuallyDrop<windui::signal::SignalScope>>>,
     /// 设备行的信号同理（刷新时只给新设备建信号，但旧设备消失后要能回收）。
     pub device_scope: Rc<RefCell<std::mem::ManuallyDrop<windui::signal::SignalScope>>>,
+    /// 无线调试对话框。
+    pub wireless: super::wireless::WirelessState,
 }
 
 fn new_scope() -> Rc<RefCell<std::mem::ManuallyDrop<windui::signal::SignalScope>>> {
@@ -144,6 +146,7 @@ impl InstallState {
             file_scope: new_scope(),
             split_scope: new_scope(),
             device_scope: new_scope(),
+            wireless: super::wireless::WirelessState::new(),
         }
     }
 
@@ -740,6 +743,7 @@ fn build_window(state: &AppState) -> Element {
     Element::stack()
         .fill()
         .child(super::window_chrome(t!("install.title"), page))
+        .child(super::wireless::build_dialog(state))
         .child(confirm_dialog)
 }
 
@@ -890,7 +894,13 @@ fn device_section(state: &AppState) -> Element {
 
     let list = Element::host_signal(devices, |row: DeviceRow| device_row(row)).width_match();
 
-    // 标题行右侧：设备数 + 刷新。
+    // 标题行右侧：设备数 + 无线调试 + 刷新。
+    let wireless_btn = {
+        let st = state.clone();
+        crate::icons::button("wifi", 26, t!("install.wireless.title"))
+            .enabled_when(move || !installing.get())
+            .on_click(move |_| super::wireless::open(&st))
+    };
     let action = Element::row()
         .cross(Align::Center)
         .spacing(6)
@@ -902,6 +912,7 @@ fn device_section(state: &AppState) -> Element {
             .font_size(12.0)
             .fg_role(Role::TextMuted),
         )
+        .child(wireless_btn)
         .child(
             crate::icons::button("refresh", 26, t!("install.refresh_devices"))
                 .enabled_when(move || !installing.get() && !loading.get())

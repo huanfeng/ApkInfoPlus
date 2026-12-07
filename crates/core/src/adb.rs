@@ -1,4 +1,5 @@
-//! adb 封装：设备列表、`install` / `install-multiple` / `push` / `shell`，支持取消。
+//! adb 封装：设备列表、`install` / `install-multiple` / `push` / `shell`，支持取消；
+//! 无线调试的 `pair` / `connect`。
 
 use std::io::Read;
 use std::path::Path;
@@ -274,9 +275,167 @@ pub fn push_args(device: &str, local: &Path, remote: &str) -> Vec<String> {
     ]
 }
 
+/// 无线调试地址：`host` 或 `host:port`（IPv6 写成 `[addr]:port`）。
+/// `require_port`：`adb pair` 必须带端口；`adb connect` 省略时 adb 用 5555。
+pub fn normalize_address(addr: &str, require_port: bool) -> Option<String> {
+    let addr = addr.trim();
+    if addr.is_empty() || addr.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let host_port = if addr.starts_with('[') {
+        // [v6]:port 或 [v6]
+        match addr.split_once(']') {
+            Some((host, "")) => Some((host, None)),
+            Some((host, rest)) => Some((host, Some(rest.strip_prefix(':')?))),
+            None => None,
+        }
+        .map(|(host, port)| (host.trim_start_matches('['), port))
+    } else {
+        match addr.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') => Some((host, Some(port))),
+            Some(_) => None,
+            None => Some((addr, None)),
+        }
+    };
+    let (host, port) = host_port?;
+    if host.is_empty() {
+        return None;
+    }
+    match port {
+        Some(p) if p.parse::<u16>().map_or(true, |n| n == 0) => None,
+        None if require_port => None,
+        _ => Some(addr.to_string()),
+    }
+}
+
+/// 配对码：手机「使用配对码配对设备」里显示的 6 位数字。
+pub fn normalize_pair_code(code: &str) -> Option<String> {
+    let code = code.trim();
+    (code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())).then(|| code.to_string())
+}
+
+pub fn connect_args(addr: &str) -> Vec<String> {
+    vec!["connect".into(), addr.into()]
+}
+
+pub fn pair_args(addr: &str, code: &str) -> Vec<String> {
+    vec!["pair".into(), addr.into(), code.into()]
+}
+
+/// 输出里第一行非空文本，没有时用退出状态兜底。
+fn first_line(out: &Output) -> String {
+    [&out.stdout, &out.stderr]
+        .into_iter()
+        .flat_map(|t| t.lines())
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "adb exit code != 0".into())
+}
+
+/// `adb connect` 连接失败时退出码常常仍是 0，只能看输出：
+/// 成功是 `connected to …` / `already connected to …`。
+pub fn connect_result(out: &Output) -> Result<String, String> {
+    let line = first_line(out);
+    let ok = out.success
+        && (line.starts_with("connected to") || line.starts_with("already connected to"));
+    if ok {
+        Ok(line)
+    } else {
+        Err(line)
+    }
+}
+
+/// `adb pair` 成功输出 `Successfully paired to …`，失败是 `Failed: …`。
+pub fn pair_result(out: &Output) -> Result<String, String> {
+    let line = first_line(out);
+    let paired = [&out.stdout, &out.stderr]
+        .into_iter()
+        .flat_map(|t| t.lines())
+        .map(str::trim)
+        .find(|l| l.starts_with("Successfully paired"));
+    match paired {
+        Some(l) if out.success => Ok(l.to_string()),
+        _ => Err(line),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn out(success: bool, stdout: &str) -> Output {
+        Output {
+            success,
+            stdout: stdout.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn address_accepts_host_and_host_port() {
+        assert_eq!(
+            normalize_address(" 192.168.1.5:41235 ", true).as_deref(),
+            Some("192.168.1.5:41235")
+        );
+        assert_eq!(
+            normalize_address("192.168.1.5", false).as_deref(),
+            Some("192.168.1.5")
+        );
+        assert_eq!(
+            normalize_address("[fe80::1]:5555", true).as_deref(),
+            Some("[fe80::1]:5555")
+        );
+    }
+
+    #[test]
+    fn address_rejects_malformed() {
+        assert_eq!(normalize_address("", false), None);
+        assert_eq!(normalize_address("192.168.1.5", true), None);
+        assert_eq!(normalize_address("192.168.1.5:", false), None);
+        assert_eq!(normalize_address("192.168.1.5:0", false), None);
+        assert_eq!(normalize_address("192.168.1.5:70000", false), None);
+        assert_eq!(normalize_address(":5555", false), None);
+        assert_eq!(normalize_address("1.2.3.4 5555", false), None);
+        assert_eq!(normalize_address("fe80::1", false), None);
+    }
+
+    #[test]
+    fn pair_code_is_six_digits() {
+        assert_eq!(normalize_pair_code(" 123456 ").as_deref(), Some("123456"));
+        assert_eq!(normalize_pair_code("12345"), None);
+        assert_eq!(normalize_pair_code("12345a"), None);
+    }
+
+    #[test]
+    fn connect_result_reads_output_not_exit_code() {
+        assert!(connect_result(&out(true, "connected to 192.168.1.5:5555\n")).is_ok());
+        assert!(connect_result(&out(true, "already connected to 192.168.1.5:5555\n")).is_ok());
+        assert_eq!(
+            connect_result(&out(
+                true,
+                "failed to connect to '192.168.1.5:5555': Connection refused\n"
+            )),
+            Err("failed to connect to '192.168.1.5:5555': Connection refused".into())
+        );
+        assert!(connect_result(&out(false, "")).is_err());
+    }
+
+    #[test]
+    fn pair_result_detects_success() {
+        assert!(pair_result(&out(
+            true,
+            "Successfully paired to 192.168.1.5:37000 [guid=adb-XYZ]\n"
+        ))
+        .is_ok());
+        assert_eq!(
+            pair_result(&out(
+                false,
+                "Failed: Wrong password or connection was dropped.\n"
+            )),
+            Err("Failed: Wrong password or connection was dropped.".into())
+        );
+    }
 
     #[test]
     fn parse_devices_output() {

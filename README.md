@@ -55,6 +55,7 @@ The interface follows the system language automatically — English unless a Chi
 
 **Install (adb)**
 - Dedicated install window: multiple devices, `install` / `install-multiple`, OBB push, `-r -d -t -g` options, split selection, progress log and cancel
+- Wireless debugging: `adb pair` with a pairing code (Android 11+) and `adb connect` from the device card
 
 **Everyday use**
 - Multiple files open at once via drag-and-drop / command line / arguments passed to a second launch; searchable sidebar, close one or all, each file remembers its active tab

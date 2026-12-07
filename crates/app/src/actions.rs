@@ -935,6 +935,7 @@ pub fn handle_msg(state: &AppState, ctx: &mut EventCtx, msg: Msg) {
         Msg::Res(m) => crate::ui::resources::on_msg(state, ctx, m),
         Msg::Devices(result) => crate::ui::install::on_devices(state, ctx, result),
         Msg::Install(m) => crate::ui::install::on_msg(state, ctx, m),
+        Msg::Wireless(m) => crate::ui::wireless::on_msg(state, ctx, m),
         Msg::Download(ev) => crate::ui::settings::on_download_event(state, ctx, ev),
         Msg::Shortcut(s) => match s {
             crate::Shortcut::Open => pick_file(state, ctx),

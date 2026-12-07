@@ -12,6 +12,7 @@ pub mod rename;
 pub mod res_columns;
 pub mod resources;
 pub mod settings;
+pub mod wireless;
 
 use windui::prelude::*;
 use windui::ui::inputs::TextInput;

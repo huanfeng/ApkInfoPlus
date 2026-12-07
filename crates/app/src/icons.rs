@@ -21,6 +21,7 @@ pub fn svg(name: &str) -> &'static [u8] {
         "package" => include_bytes!("../assets/icons/package.svg"),
         "android" => include_bytes!("../assets/icons/android.svg"),
         "refresh" => include_bytes!("../assets/icons/refresh.svg"),
+        "wifi" => include_bytes!("../assets/icons/wifi.svg"),
         "smartphone" => include_bytes!("../assets/icons/smartphone.svg"),
         "pencil" => include_bytes!("../assets/icons/pencil.svg"),
         "image_down" => include_bytes!("../assets/icons/image_down.svg"),
