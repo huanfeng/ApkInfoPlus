@@ -80,6 +80,18 @@ scoop bucket add huanfeng https://github.com/huanfeng/scoop-bucket
 scoop install apkinfoplus
 ```
 
+### 配置存放位置
+
+| 安装方式 | 配置（`config.toml`） | 数据（日志、下载的 platform-tools、规则包） |
+|---|---|---|
+| 默认 | `%APPDATA%\apkinfoplus` / `~/.config/apkinfoplus` / `~/Library/Application Support/apkinfoplus` | 平台数据目录下的 `apkinfoplus` |
+| 便携 | 程序同目录 | 程序同目录下的 `data` |
+| Scoop | `<scoop>\persist\apkinfoplus` | `<scoop>\persist\apkinfoplus\data` |
+
+程序同目录下有名为 `portable` 的空文件（或已有 `config.toml`）时进入便携模式。
+Scoop 安装会自动识别，配置在 `scoop update` 后仍保留；首次启动时会把之前 `%APPDATA%` 里的配置复制过来。
+实际使用的路径可在「设置 → 关于」里看到。
+
 ## 快捷键
 
 | 键 | 作用 |

@@ -79,6 +79,18 @@ scoop bucket add huanfeng https://github.com/huanfeng/scoop-bucket
 scoop install apkinfoplus
 ```
 
+### Where settings are stored
+
+| Install | Settings (`config.toml`) | Data (logs, downloaded platform-tools, rules) |
+|---|---|---|
+| Default | `%APPDATA%\apkinfoplus` / `~/.config/apkinfoplus` / `~/Library/Application Support/apkinfoplus` | platform data dir, `apkinfoplus` |
+| Portable | next to the executable | `data` next to the executable |
+| Scoop | `<scoop>\persist\apkinfoplus` | `<scoop>\persist\apkinfoplus\data` |
+
+Portable mode turns on when an empty file named `portable` (or a `config.toml`) sits next to the executable.
+Scoop installs are detected automatically, so settings survive `scoop update`; settings from an earlier
+install in `%APPDATA%` are copied over on first launch. Settings → About shows the path in use.
+
 ## Keyboard shortcuts
 
 | Key | Action |
