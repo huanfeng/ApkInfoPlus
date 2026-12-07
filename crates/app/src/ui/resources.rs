@@ -333,7 +333,8 @@ fn start_open(state: &AppState, doc: &Doc, source: Option<usize>) {
     let known = doc.res.sources.get();
     let tx = state.tx.clone();
     thread::spawn(move || {
-        let result = open_source(&path, known, source);
+        // panic 也要回一条消息，否则「正在读取资源」会一直挂着。
+        let result = crate::actions::guarded("资源索引", || open_source(&path, known, source));
         let _ = tx.send(Msg::Res(ResMsg::Opened { gen, result }));
     });
 }
@@ -378,7 +379,16 @@ fn select(state: &AppState, doc: &Doc, item: usize, variant: usize) {
     let gen = doc.gen.get();
     let tx = state.tx.clone();
     thread::spawn(move || {
-        let preview = build_preview(&browser, &it, item, variant);
+        let preview = crate::actions::guarded("资源预览", || {
+            Ok(build_preview(&browser, &it, item, variant))
+        })
+        .unwrap_or_else(|e| ResPreview {
+            item,
+            variant,
+            image: None,
+            dims: None,
+            text: Some(e),
+        });
         let _ = tx.send(Msg::Res(ResMsg::Preview {
             gen,
             token,
@@ -545,13 +555,17 @@ pub fn page(state: &AppState, doc: &Rc<Doc>, tab_index: usize) -> Element {
                 .child(preview_panel(state, doc)),
         )
         .visible_when(move || browser.with(Option::is_some));
-    Element::stack()
-        .fill()
-        .padding(TAB_PAD)
-        .visible_when(loader)
-        .child(loading)
-        .child(failed)
-        .child(ready)
+    // 懒加载挂在内层：`Element::tabs*` 会给每页的**根节点**另设 `visible_when`（按选中
+    // 标签显隐），挂在根上的条件会被覆盖、永远不求值，索引也就永远不开始建。
+    Element::stack().fill().child(
+        Element::stack()
+            .fill()
+            .padding(TAB_PAD)
+            .visible_when(loader)
+            .child(loading)
+            .child(failed)
+            .child(ready),
+    )
 }
 
 /// 铺满父容器、内容居中。
@@ -1339,17 +1353,19 @@ fn export_single(
     ctx.request_save_file(dlg, move |dest| {
         let Some(dest) = dest else { return };
         thread::spawn(move || {
-            let bytes = match mode {
-                Single::File => browser.file_bytes(&path, true),
-                Single::Png => browser.export_png(&path, EXPORT_PNG_SIZE),
-                Single::Svg => browser.export_svg(&path).map(String::into_bytes),
-            };
-            let result = match bytes {
-                Some(b) => std::fs::write(&dest, b)
-                    .map(|_| dest)
-                    .map_err(|e| e.to_string()),
-                None => Err(tr!("icon.render_failed")),
-            };
+            let result = crate::actions::guarded("资源导出", || {
+                let bytes = match mode {
+                    Single::File => browser.file_bytes(&path, true),
+                    Single::Png => browser.export_png(&path, EXPORT_PNG_SIZE),
+                    Single::Svg => browser.export_svg(&path).map(String::into_bytes),
+                };
+                match bytes {
+                    Some(b) => std::fs::write(&dest, b)
+                        .map(|_| dest)
+                        .map_err(|e| e.to_string()),
+                    None => Err(tr!("icon.render_failed")),
+                }
+            });
             let _ = tx.send(Msg::Exported(result));
         });
     });

@@ -30,7 +30,7 @@ const RECENT_MAX: usize = 15;
 
 /// 在后台线程里跑 `f`，panic 转成 `Err`。否则线程一 panic 就没有消息发回 UI，
 /// 「正在解析…」会永远挂着。
-fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn guarded<T>(what: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(r) => r,
         Err(payload) => {
