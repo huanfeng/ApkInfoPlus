@@ -217,6 +217,8 @@ pub struct SignatureInfo {
     pub signers: Vec<SignerInfo>,
     /// 解析过程中的非致命问题（例如某个块无法解码）。
     pub warnings: Vec<String>,
+    /// 归档包：签名取自其中的这个 APK（如 `base.apk`）；单个 APK 为 `None`。
+    pub source_entry: Option<String>,
 }
 
 impl SignatureInfo {

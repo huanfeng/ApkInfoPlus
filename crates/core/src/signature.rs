@@ -18,7 +18,36 @@ const STAMP_V2_ID: u32 = 0x6dff_800d;
 const STAMP_V1_ID: u32 = 0x2b09_189e;
 
 pub fn parse_file(path: &Path) -> Result<SignatureInfo, String> {
-    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    parse_reader(File::open(path).map_err(|e| e.to_string())?)
+}
+
+/// 归档包（XAPK / APKM / APKS）没有整体签名：取其中 base APK 解析，
+/// `source_entry` 记下取自哪个条目。
+pub fn parse_archive_base(path: &Path) -> Result<SignatureInfo, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let mut zip =
+        crate::zip::open_archive(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
+    let apks: Vec<String> = zip
+        .file_names()
+        .filter_map(|n| n.ok().map(|c| c.into_owned()))
+        .filter(|n| n.to_ascii_lowercase().ends_with(".apk"))
+        .collect();
+    let base = crate::archive::find_base_apk(&apks).ok_or("no base apk inside archive")?;
+    let mut entry = zip.by_name(&base).map_err(|e| e.to_string())?;
+    // 签名块在文件末尾、v1 证书在中央目录指向处：需要随机访问，整个读进内存。
+    let mut bytes = Vec::with_capacity(entry.size().min(256 * 1024 * 1024) as usize);
+    entry
+        .by_ref()
+        .take(crate::zip::MAX_READ_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    let mut info = parse_reader(std::io::Cursor::new(bytes))?;
+    info.source_entry = Some(base);
+    Ok(info)
+}
+
+/// 从任意可随机读的 APK 字节流解析签名（v1 / v2 / v3 / v3.1 / stamp）。
+pub fn parse_reader<R: Read + Seek>(mut f: R) -> Result<SignatureInfo, String> {
     let mut info = SignatureInfo::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
 
@@ -422,6 +451,44 @@ mod tests {
         assert_eq!(der_tlv(&long).unwrap().1, &[0xaa, 0xbb]);
     }
 
+    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            for (name, data) in entries {
+                w.start_file(*name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                w.write_all(data).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn archive_signature_comes_from_base_apk() {
+        let apk = include_bytes!("../testdata/resbrowse/plain.apk");
+        let archive = zip_of(&[
+            ("split_config.en.apk", b"not an apk"),
+            ("base.apk", apk),
+            ("manifest.json", b"{}"),
+        ]);
+        let dir = std::env::temp_dir().join(format!("apkinfo-sig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.apks");
+        std::fs::write(&path, &archive).unwrap();
+        let info = parse_archive_base(&path).unwrap();
+        assert_eq!(info.source_entry.as_deref(), Some("base.apk"));
+        // 未签名的测试包：与直接解析结果一致。
+        let direct = parse_reader(std::io::Cursor::new(apk.to_vec())).unwrap();
+        assert_eq!(info.schemes(), direct.schemes());
+
+        std::fs::write(&path, zip_of(&[("manifest.json", b"{}")])).unwrap();
+        assert!(parse_archive_base(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn oid_names() {
         assert_eq!(oid_name("1.2.840.113549.1.1.11"), "SHA256withRSA");
@@ -431,14 +498,19 @@ mod tests {
 
 #[cfg(test)]
 mod manual {
-    /// 手工对照：`APKINFO_SIG_APK=/path/x.apk cargo test -p apkinfo-core sig_dump -- --ignored --nocapture`
+    /// 手工对照（APK 或归档包）：`APKINFO_SIG_APK=/path/x.apk cargo test -p apkinfo-core sig_dump -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn sig_dump() {
         let Ok(p) = std::env::var("APKINFO_SIG_APK") else {
             return;
         };
-        let info = super::parse_file(std::path::Path::new(&p)).unwrap();
+        let path = std::path::Path::new(&p);
+        let info = if crate::info::ArchiveKind::from_path(path).is_archive() {
+            super::parse_archive_base(path).unwrap()
+        } else {
+            super::parse_file(path).unwrap()
+        };
         println!("{:#?}", info);
     }
 }
