@@ -453,6 +453,7 @@ export_file = "ファイルをエクスポート"
 copy_name = "リソース名をコピー"
 copy_text = "内容をコピー"
 copy_path = "パスをコピー"
+export_dir = "フォルダーをエクスポート（{count}）…"
 text_content = "テキスト内容"
 text_truncated = "先頭 {size} のみ表示しています。コピーまたはエクスポートで全文を取得できます。"
 text_folded = "長い行は分割して表示しています。コピー・エクスポートされるのは原文です。"
@@ -472,7 +473,6 @@ export_partial = "{count} 個のファイルを {path} にエクスポートし�
 
 [res.area]
 res = "res"
-assets = "assets"
 files = "ファイル"
 
 [res.kind]

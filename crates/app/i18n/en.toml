@@ -453,6 +453,7 @@ export_file = "Export file"
 copy_name = "Copy name"
 copy_text = "Copy text"
 copy_path = "Copy path"
+export_dir = "Export folder ({count})…"
 text_content = "Text content"
 text_truncated = "Showing the first {size} only. Copy or export to get the full content."
 text_folded = "Long lines are split for display; copy and export use the original text."
@@ -472,7 +473,6 @@ export_partial = "Exported {count} files to {path}; {failed} failed"
 
 [res.area]
 res = "res"
-assets = "assets"
 files = "Files"
 
 [res.kind]

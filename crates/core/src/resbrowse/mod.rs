@@ -166,8 +166,8 @@ pub struct ResIndex {
 /// assets / 包内某个目录下的直接内容。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DirListing {
-    /// 子目录名与其下（递归）的文件数，按名字排序。
-    pub dirs: Vec<(String, usize)>,
+    /// 子目录名与其下（递归）全部文件在 [`ResIndex::items`] 里的下标，按名字排序。
+    pub dirs: Vec<(String, Vec<usize>)>,
     /// 该目录下文件在 [`ResIndex::items`] 里的下标。
     pub files: Vec<usize>,
 }
@@ -299,7 +299,7 @@ impl ResIndex {
     /// `area` 里 `dir`（空串为根，否则以 `/` 结尾）的直接子目录与文件。
     /// assets 相对 `assets/`，[`Area::Files`] 相对 zip 根。
     pub fn listing(&self, area: Area, dir: &str) -> DirListing {
-        let mut dirs: BTreeMap<String, usize> = BTreeMap::new();
+        let mut dirs: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut files = Vec::new();
         for (i, item) in self.items.iter().enumerate() {
             if item.area != area {
@@ -309,7 +309,7 @@ impl ResIndex {
                 continue;
             };
             match rest.split_once('/') {
-                Some((sub, _)) => *dirs.entry(sub.to_string()).or_default() += 1,
+                Some((sub, _)) => dirs.entry(sub.to_string()).or_default().push(i),
                 None => files.push(i),
             }
         }

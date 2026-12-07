@@ -454,6 +454,7 @@ export_file = "匯出檔案"
 copy_name = "複製資源名稱"
 copy_text = "複製內容"
 copy_path = "複製路徑"
+export_dir = "匯出此目錄（{count} 項）…"
 text_content = "文字內容"
 text_truncated = "僅顯示前 {size}，複製或匯出可取得完整內容。"
 text_folded = "過長的行已分段顯示，複製或匯出的是原文。"
@@ -473,7 +474,6 @@ export_partial = "已匯出 {count} 個檔案到 {path}，{failed} 個失敗"
 
 [res.area]
 res = "res"
-assets = "assets"
 files = "檔案"
 
 [res.kind]

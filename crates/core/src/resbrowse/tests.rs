@@ -31,6 +31,10 @@ fn temp_dir(name: &str) -> PathBuf {
 
 use std::path::PathBuf;
 
+fn dir_counts(l: &DirListing) -> Vec<(String, usize)> {
+    l.dirs.iter().map(|(n, v)| (n.clone(), v.len())).collect()
+}
+
 #[test]
 fn plain_apk_lists_resources_by_name_with_variants() {
     let b = open(PLAIN);
@@ -79,7 +83,7 @@ fn assets_listing_walks_one_directory_level() {
     let b = open(PLAIN);
     let root = b.index.assets_listing("");
     assert_eq!(
-        root.dirs,
+        dir_counts(&root),
         [("data".to_string(), 1), ("fonts".to_string(), 2)]
     );
     let names = |l: &DirListing| -> Vec<String> {
@@ -90,7 +94,7 @@ fn assets_listing_walks_one_directory_level() {
     };
     assert_eq!(names(&root), ["readme.txt"]);
     let fonts = b.index.assets_listing("fonts/");
-    assert_eq!(fonts.dirs, [("extra".to_string(), 1)]);
+    assert_eq!(dir_counts(&fonts), [("extra".to_string(), 1)]);
     assert_eq!(names(&fonts), ["fonts/b.ttf"]);
 }
 
@@ -129,8 +133,24 @@ fn files_listing_walks_from_the_zip_root() {
     let b = open(PLAIN);
     let root = b.index.listing(Area::Files, "");
     assert_eq!(
-        root.dirs,
+        dir_counts(&root),
         [("assets".to_string(), 4), ("res".to_string(), 13)]
+    );
+    // 目录带着其下（递归）全部文件的下标，勾选目录就是勾这些。
+    let (_, under_assets) = &root.dirs[0];
+    let mut paths: Vec<&str> = under_assets
+        .iter()
+        .map(|&i| b.index.items[i].name.as_str())
+        .collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            "assets/data/config.json",
+            "assets/fonts/b.ttf",
+            "assets/fonts/extra/a.otf",
+            "assets/readme.txt"
+        ]
     );
     let names: Vec<&str> = root
         .files
@@ -139,7 +159,7 @@ fn files_listing_walks_from_the_zip_root() {
         .collect();
     assert_eq!(names, ["AndroidManifest.xml", "resources.arsc"]);
     let fonts = b.index.listing(Area::Files, "assets/fonts/");
-    assert_eq!(fonts.dirs, [("extra".to_string(), 1)]);
+    assert_eq!(dir_counts(&fonts), [("extra".to_string(), 1)]);
 }
 
 #[test]

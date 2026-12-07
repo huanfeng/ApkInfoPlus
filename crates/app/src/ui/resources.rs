@@ -51,10 +51,10 @@ const KINDS: [Option<ResKind>; 6] = [
 /// 列表里的一行。
 #[derive(Clone)]
 pub enum ResRow {
-    /// assets 目录浏览时的「上一级」。
+    /// 目录浏览时的「上一级」。
     Up,
-    /// assets 子目录：名字与其下文件数。
-    Dir(Rc<str>, usize),
+    /// 子目录：名字与其下（递归、按分类筛过的）全部文件在索引里的下标。
+    Dir(Rc<str>, Rc<[usize]>),
     /// [`ResIndex::items`] 的下标。
     Item(usize),
 }
@@ -94,13 +94,13 @@ pub struct ResState {
     pub source_label: Signal<String>,
     pub browser: Signal<Option<Arc<ResBrowser>>>,
     /// 各区域（res / assets / 文件）× 分类的计数，下标同 [`KINDS`]。
-    counts: Signal<[[usize; 6]; 3]>,
-    /// [`AREAS`] 的下标：0 = res，1 = assets，2 = 包内全部文件。
+    counts: Signal<[[usize; 6]; AREAS.len()]>,
+    /// [`AREAS`] 的下标：0 = res，1 = 包内全部文件。
     pub area: Signal<usize>,
     /// [`KINDS`] 的下标。
     pub kind: Signal<usize>,
     pub query: Signal<String>,
-    /// assets / 文件模式的当前目录（空串为根，否则以 `/` 结尾）。
+    /// 文件模式的当前目录（空串为根，否则以 `/` 结尾）。
     pub dir: Signal<String>,
     /// 当前列表（由 `query` 派生，见模块说明）。
     pub rows: Signal<Vec<ResRow>>,
@@ -160,7 +160,7 @@ impl ResState {
             sources: signal(Vec::new()),
             source_label: signal(String::new()),
             browser,
-            counts: signal([[0; 6]; 3]),
+            counts: signal([[0; 6]; AREAS.len()]),
             area,
             kind,
             query,
@@ -183,7 +183,7 @@ impl ResState {
         self.sources.set(Vec::new());
         self.source_label.set(String::new());
         self.browser.set(None);
-        self.counts.set([[0; 6]; 3]);
+        self.counts.set([[0; 6]; AREAS.len()]);
         self.dir.set(String::new());
         self.clear_selection();
         self.refresh();
@@ -224,8 +224,8 @@ fn kind_matches(filter: usize, kind: ResKind) -> bool {
         .is_none_or(|k| k == kind)
 }
 
-/// 分段的区域，下标即 `ResState::area`。
-const AREAS: [Area; 3] = [Area::Res, Area::Assets, Area::Files];
+/// 分段的区域，下标即 `ResState::area`。assets 不单列：它就是「文件」里的 `assets/` 目录。
+const AREAS: [Area; 2] = [Area::Res, Area::Files];
 
 fn area_of(i: usize) -> Area {
     AREAS.get(i).copied().unwrap_or(Area::Res)
@@ -252,12 +252,14 @@ fn filter_rows(index: &ResIndex, key: &FilterKey) -> Vec<ResRow> {
         if !key.dir.is_empty() {
             rows.push(ResRow::Up);
         }
-        rows.extend(
-            listing
-                .dirs
+        // 按分类筛过后空了的目录不列。
+        rows.extend(listing.dirs.into_iter().filter_map(|(name, items)| {
+            let items: Rc<[usize]> = items
                 .into_iter()
-                .map(|(name, n)| ResRow::Dir(name.into(), n)),
-        );
+                .filter(|&i| kind_matches(key.kind, index.items[i].kind))
+                .collect();
+            (!items.is_empty()).then(|| ResRow::Dir(name.into(), items))
+        }));
         rows.extend(
             listing
                 .files
@@ -285,31 +287,22 @@ fn item_matches(item: &ResItem, query: &str) -> bool {
             .any(|v| v.path.to_lowercase().contains(query))
 }
 
+/// 这些行涵盖的全部资源（目录展开成其下的文件）。
+fn row_items(rows: &[ResRow]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for row in rows {
+        match row {
+            ResRow::Item(i) => out.push(*i),
+            ResRow::Dir(_, items) => out.extend(items.iter().copied()),
+            ResRow::Up => {}
+        }
+    }
+    out
+}
+
 /// 当前列表里的全部资源（目录模式下子目录里的也算），供「导出列表」用。
 fn listed_items(doc: &Doc) -> Vec<usize> {
-    let r = &doc.res;
-    let rows = r.rows.get();
-    let (dir, kind, area) = (r.dir.get(), r.kind.get(), area_of(r.area.get()));
-    r.browser.with(|b| {
-        let Some(b) = b else { return Vec::new() };
-        let mut out = Vec::new();
-        for row in rows {
-            match row {
-                ResRow::Item(i) => out.push(i),
-                ResRow::Dir(name, _) => {
-                    let prefix = format!("{dir}{name}/");
-                    out.extend(b.index.items.iter().enumerate().filter_map(|(i, it)| {
-                        (it.area == area
-                            && it.name.starts_with(&prefix)
-                            && kind_matches(kind, it.kind))
-                        .then_some(i)
-                    }));
-                }
-                ResRow::Up => {}
-            }
-        }
-        out
-    })
+    doc.res.rows.with(|r| row_items(r))
 }
 
 // ---------------------------------------------------------------------------
@@ -498,7 +491,7 @@ fn apply_opened(doc: &Doc, result: Result<(Vec<Source>, usize, Arc<ResBrowser>),
                     .unwrap_or_default(),
             );
             r.sources.set(sources);
-            let mut counts = [[0usize; 6]; 3];
+            let mut counts = [[0usize; 6]; AREAS.len()];
             for (a, area) in AREAS.into_iter().enumerate() {
                 let c = browser.counts(area);
                 for (k, kind) in KINDS.iter().enumerate() {
@@ -689,8 +682,7 @@ fn toolbar(state: &AppState, doc: &Rc<Doc>) -> Element {
             chip(
                 match AREAS[a] {
                     Area::Res => t!("res.area.res"),
-                    Area::Assets => t!("res.area.assets"),
-                    Area::Files => t!("res.area.files"),
+                    _ => t!("res.area.files"),
                 },
                 move || area.get() == a,
                 move |_| {
@@ -913,37 +905,42 @@ fn list_row(state: &AppState, doc: &Rc<Doc>, row: ResRow) -> Element {
             ))
             .child(Element::label(t!("res.up")).weight(1.0))
         }
-        ResRow::Dir(name, n) => {
+        ResRow::Dir(name, items) => {
             let d = doc.clone();
             let sub = name.clone();
-            base.on_click(move |_| {
-                d.res.dir.update(|dir| *dir = format!("{dir}{sub}/"));
-                d.res.refresh();
-            })
-            .child(lead(
-                Element::leaf().width(18),
-                icon_tile("folder", CARD_ORANGE),
-            ))
-            .child(col_cell(
-                weights,
-                0,
-                Element::label(name.to_string())
-                    .font_family(mono_family())
-                    .font_size(12.5)
-                    .max_lines(1)
-                    .truncate(Truncate::End),
-            ))
-            // 文件数横跨配置、大小两列。
-            .child(
-                Element::label(t!("res.files_count", count = n as i64))
-                    .font_size(12.0)
-                    .fg_role(Role::TextMuted)
-                    .max_lines(1)
-                    .truncate(Truncate::End)
-                    .weight_when(move || {
-                        res_columns::weight(weights, 1) + res_columns::weight(weights, 2)
-                    }),
-            )
+            let n = items.len();
+            let menu = {
+                let (st, d) = (state.clone(), doc.clone());
+                let (name, items) = (name.clone(), items.clone());
+                move || dir_menu(&st, &d, &name, &items)
+            };
+            let check = {
+                let items = items.clone();
+                tri_check(r.checked, move || items.clone())
+            };
+            base.on_click(move |_| enter_dir(&d, &sub))
+                .on_context_menu(menu)
+                .child(lead(check, icon_tile("folder", CARD_ORANGE)))
+                .child(col_cell(
+                    weights,
+                    0,
+                    Element::label(name.to_string())
+                        .font_family(mono_family())
+                        .font_size(12.5)
+                        .max_lines(1)
+                        .truncate(Truncate::End),
+                ))
+                // 文件数横跨配置、大小两列。
+                .child(
+                    Element::label(t!("res.files_count", count = n as i64))
+                        .font_size(12.0)
+                        .fg_role(Role::TextMuted)
+                        .max_lines(1)
+                        .truncate(Truncate::End)
+                        .weight_when(move || {
+                            res_columns::weight(weights, 1) + res_columns::weight(weights, 2)
+                        }),
+                )
         }
         ResRow::Item(i) => {
             let Some(item) = r.item(i) else {
@@ -1066,27 +1063,29 @@ fn col_cell(weights: Signal<Vec<f32>>, col: usize, content: Element) -> Element 
         .child(content.width_match())
 }
 
-/// 表头三态勾选框：管的是**当前列出**的资源。全部已勾 → 点击取消这些；否则勾上全部。
+/// 表头三态勾选框：管的是**当前列出**的资源（目录下的文件也算）。
 fn check_all(doc: &Rc<Doc>) -> Element {
-    let (checked, rows) = (doc.res.checked, doc.res.rows);
-    let listed = move || -> Vec<usize> {
-        rows.with(|r| {
-            r.iter()
-                .filter_map(|r| match r {
-                    ResRow::Item(i) => Some(*i),
-                    _ => None,
-                })
-                .collect()
-        })
-    };
-    // 0 = 一个没勾，1 = 部分，2 = 全部（列表里没有资源时算 0）。
-    let state = move || {
-        let items = listed();
-        let n = checked.with(|s| items.iter().filter(|i| s.contains(i)).count());
-        match n {
-            0 => 0,
-            n if n == items.len() => 2,
-            _ => 1,
+    let rows = doc.res.rows;
+    tri_check(doc.res.checked, move || rows.with(|r| row_items(r)).into())
+        .tooltip(t!("res.select_all"))
+}
+
+/// 三态勾选框：`items()` 全部已勾 → 点击取消这些；否则勾上全部。没有可勾的时禁用。
+fn tri_check(
+    checked: Signal<BTreeSet<usize>>,
+    items: impl Fn() -> Rc<[usize]> + Clone + 'static,
+) -> Element {
+    // 0 = 一个没勾，1 = 部分，2 = 全部（没有可勾的算 0）。
+    let state = {
+        let items = items.clone();
+        move || {
+            let items = items();
+            let n = checked.with(|s| items.iter().filter(|i| s.contains(i)).count());
+            match n {
+                0 => 0,
+                n if n == items.len() => 2,
+                _ => 1,
+            }
         }
     };
     let icon = |name: &str, color: Option<Color>, want: u8| {
@@ -1094,31 +1093,67 @@ fn check_all(doc: &Rc<Doc>) -> Element {
             Some(c) => icons::content(name, c),
             None => icons::gray(name),
         };
+        let state = state.clone();
         Element::image_content(content)
             .size(18, 18)
             .visible_when(move || state() == want)
     };
+    let enabled = {
+        let items = items.clone();
+        move || !items().is_empty()
+    };
+    let click_state = state.clone();
     Element::stack()
         .size(18, 18)
         .clickable()
-        .tooltip(t!("res.select_all"))
-        .enabled_when(move || rows.with(|r| r.iter().any(|r| matches!(r, ResRow::Item(_)))))
+        .enabled_when(enabled)
         .on_click(move |_| {
-            let items = listed();
-            let all = state() == 2;
+            let items = items();
+            let all = click_state() == 2;
             checked.update(|s| {
                 if all {
-                    for i in &items {
+                    for i in items.iter() {
                         s.remove(i);
                     }
                 } else {
-                    s.extend(items);
+                    s.extend(items.iter().copied());
                 }
             });
         })
         .child(icon("square", None, 0))
         .child(icon("square_minus", Some(CARD_BLUE), 1))
         .child(icon("square_check", Some(CARD_BLUE), 2))
+}
+
+fn enter_dir(doc: &Doc, name: &str) {
+    doc.res.dir.update(|dir| *dir = format!("{dir}{name}/"));
+    doc.res.refresh();
+}
+
+/// 目录行的右键菜单：打开、导出其下全部文件、复制路径。
+fn dir_menu(state: &AppState, doc: &Rc<Doc>, name: &Rc<str>, items: &Rc<[usize]>) -> Vec<MenuItem> {
+    let path = format!("{}{name}/", doc.res.dir.get());
+    let open = {
+        let (d, name) = (doc.clone(), name.clone());
+        MenuItem::run(tr!("action.open"), move |_| enter_dir(&d, &name), false)
+    };
+    let export = {
+        let (st, d, items) = (state.clone(), doc.clone(), items.clone());
+        MenuItem::run(
+            tr!("res.export_dir", count = items.len() as i64),
+            move |_| open_export_dialog(&st, &d, items.to_vec()),
+            false,
+        )
+    };
+    let copy = MenuItem::run(
+        tr!("res.copy_path"),
+        move |ctx| {
+            ctx.clipboard_set(&path);
+            ctx.toast_ok(tr!("action.copied", content = shorten(&path, 60)));
+        },
+        false,
+    );
+    vec![open, export, MenuItem::separator(), copy]
 }
 
 /// 行首勾选框（不用 `Element::checkbox`：它要每行一个 `Signal<bool>`，虚拟列表滚动时会反复创建）。
@@ -1188,8 +1223,7 @@ fn bottom_bar(state: &AppState, doc: &Rc<Doc>) -> Element {
             Element::label(t!(
                 "res.selection",
                 checked = checked.map(|s| s.len() as i64),
-                shown =
-                    rows.map(|r| r.iter().filter(|r| matches!(r, ResRow::Item(_))).count() as i64)
+                shown = rows.map(|r| row_items(r).len() as i64)
             ))
             .font_size(12.5)
             .fg_role(Role::TextMuted)
