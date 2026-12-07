@@ -873,6 +873,7 @@ fn list_row(state: &AppState, doc: &Rc<Doc>, row: ResRow) -> Element {
                 Element::label(title)
                     .font_family(mono_family())
                     .font_size(12.5)
+                    .max_lines(1)
                     .truncate(Truncate::End)
                     .width_match(),
             );
@@ -882,6 +883,7 @@ fn list_row(state: &AppState, doc: &Rc<Doc>, row: ResRow) -> Element {
                         .font_family(mono_family())
                         .font_size(11.5)
                         .fg_role(Role::TextSubtle)
+                        .max_lines(1)
                         .truncate(Truncate::End)
                         .width_match(),
                 );
@@ -909,6 +911,7 @@ fn list_row(state: &AppState, doc: &Rc<Doc>, row: ResRow) -> Element {
                     Element::label(qualifier)
                         .font_size(12.0)
                         .fg_role(Role::TextMuted)
+                        .max_lines(1)
                         .truncate(Truncate::End)
                         .width(130),
                 )
@@ -1170,6 +1173,7 @@ fn preview_body(state: &AppState, doc: &Rc<Doc>, p: &ResPreview) -> Element {
                 .child(
                     Element::label(label)
                         .font_size(12.0)
+                        .max_lines(1)
                         .truncate(Truncate::End)
                         .weight(1.0),
                 )
@@ -1484,12 +1488,9 @@ pub fn build_export_dialog(state: &AppState) -> Element {
                     };
                     // panic 也要回一条消息，否则 `running` 永远为真、导出按钮一直灰着。
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        resbrowse::export_files(
-                            &plan,
-                            &dest,
-                            |p| browser.file_bytes(p, decompile),
-                            |_, _| {},
-                        )
+                        browser.with_file_bytes(decompile, |read| {
+                            resbrowse::export_files(&plan, &dest, read, |_, _| {})
+                        })
                     }))
                     .unwrap_or_else(|_| Err("export panicked".into()))
                     .map(|r| (shown, r.written, r.failed.len()));

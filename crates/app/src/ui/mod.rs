@@ -136,6 +136,8 @@ pub fn selectable_lines(text: impl Into<String>, lines: usize) -> Element {
         c.multiline = true;
         c.wrap = true;
     }
+    // 光标放在开头：内容超出显示行数时露出头部，而不是滚到末尾（同 `selectable`）。
+    ti.set_selection(0, 0);
     // 每行约 20px，外加输入框自己的上下内边距。
     Element::leaf()
         .widget(ti)
