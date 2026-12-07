@@ -76,7 +76,6 @@ pub enum SigState {
     Done,
     Failed,
     Disabled,
-    NotApplicable,
 }
 
 /// 一个打开的文件。信号全部归 `scope` 所有，关闭文档时整批回收。

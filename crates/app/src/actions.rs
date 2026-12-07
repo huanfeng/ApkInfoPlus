@@ -208,21 +208,26 @@ fn start_parse(state: &AppState, doc: &Rc<Doc>) {
         doc.hash_state.set(HashState::Disabled);
     }
 
-    // 签名线程：归档包没有整体签名，直接标记不适用。
+    // 签名线程：归档包没有整体签名，取其中 base APK 的签名。
     if !state.cfg(|c| c.enable_signature) {
         doc.sig_state.set(SigState::Disabled);
-    } else if ArchiveKind::from_path(&path).is_archive() {
-        doc.sig_state.set(SigState::NotApplicable);
     } else {
         doc.sig_state.set(SigState::Computing);
         let tx = state.tx.clone();
         let p = path.clone();
         thread::spawn(move || {
-            let result = guarded("签名", || {
-                apkinfo_core::signature::parse_file(&p).map_err(|e| e.to_string())
-            });
+            let result = guarded("签名", || parse_signature(&p));
             let _ = tx.send(Msg::Signature { gen, result });
         });
+    }
+}
+
+/// 单个 APK 解析自身签名；归档包没有整体签名，取其中 base APK 的。
+fn parse_signature(path: &std::path::Path) -> Result<apkinfo_core::info::SignatureInfo, String> {
+    if ArchiveKind::from_path(path).is_archive() {
+        apkinfo_core::signature::parse_archive_base(path)
+    } else {
+        apkinfo_core::signature::parse_file(path)
     }
 }
 
@@ -813,10 +818,8 @@ pub fn load_sync(state: &AppState, path: PathBuf) -> u64 {
     }
     if !state.cfg(|c| c.enable_signature) {
         doc.sig_state.set(SigState::Disabled);
-    } else if ArchiveKind::from_path(&path).is_archive() {
-        doc.sig_state.set(SigState::NotApplicable);
     } else {
-        match apkinfo_core::signature::parse_file(&path) {
+        match parse_signature(&path) {
             Ok(sig) => {
                 doc.signature.set(vec![Rc::new(sig)]);
                 doc.sig_state.set(SigState::Done);

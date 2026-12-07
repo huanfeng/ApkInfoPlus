@@ -47,10 +47,12 @@ pub fn build_tabs(state: &AppState, doc: Rc<Doc>, info: Rc<ApkInfo>) -> Element 
     } else {
         t!("tab.permissions")
     };
-    let split_title = if split_count > 0 {
-        t!("tab.splits_count", count = split_count as i64)
-    } else {
-        t!("tab.splits")
+    // 没有 OBB 时只写「分包」：归档包比 APK 多这一页，标签栏本来就挤。
+    let split_title = match (split_count, info.obbs.is_empty()) {
+        (0, true) => t!("tab.splits_only"),
+        (0, false) => t!("tab.splits"),
+        (n, true) => t!("tab.splits_only_count", count = n as i64),
+        (n, false) => t!("tab.splits_count", count = n as i64),
     };
     let icon = crate::icons::gray;
     let mut pages = vec![
@@ -432,6 +434,9 @@ fn certificate_summary(state: &AppState, doc: &Rc<Doc>) -> Element {
         doc.signature,
         move |sig: Rc<apkinfo_core::info::SignatureInfo>| {
             let mut col = Element::col().width_match();
+            if let Some(entry) = &sig.source_entry {
+                col = col.child(signature_source_note(entry));
+            }
             let mut schemes = Element::row().cross(Align::Center).spacing(6);
             let list = sig.schemes();
             if list.is_empty() {
@@ -486,7 +491,6 @@ fn certificate_summary(state: &AppState, doc: &Rc<Doc>) -> Element {
         .width_match()
         .child(status("field.computing", SigState::Computing))
         .child(status("signature.disabled", SigState::Disabled))
-        .child(status("signature.not_applicable", SigState::NotApplicable))
         .child(
             Element::label(t!("signature.failed", error = sig_error))
                 .font_size(13.0)
@@ -918,6 +922,14 @@ fn splits(state: &AppState, info: Rc<ApkInfo>) -> Element {
     )
 }
 
+/// 归档包的签名取自其中的 base APK：在签名信息上方注明。
+fn signature_source_note(entry: &str) -> Element {
+    Element::label(t!("signature.from_entry", entry = entry.to_string()))
+        .font_size(12.5)
+        .fg_role(Role::TextMuted)
+        .padding_xy(0, 4)
+}
+
 fn signature(state: &AppState, doc: &Doc, info: Rc<ApkInfo>) -> Element {
     let sig_state = doc.sig_state;
     let sig_error = doc.sig_error;
@@ -936,11 +948,6 @@ fn signature(state: &AppState, doc: &Doc, info: Rc<ApkInfo>) -> Element {
                 .visible_when(move || sig_state.get() == SigState::Disabled),
         )
         .child(
-            Element::label(t!("signature.not_applicable"))
-                .fg_role(Role::TextMuted)
-                .visible_when(move || sig_state.get() == SigState::NotApplicable),
-        )
-        .child(
             Element::label(t!("signature.failed", error = sig_error))
                 .fg_role(Role::Danger)
                 .visible_when(move || sig_state.get() == SigState::Failed),
@@ -950,6 +957,9 @@ fn signature(state: &AppState, doc: &Doc, info: Rc<ApkInfo>) -> Element {
         doc.signature,
         move |sig: Rc<apkinfo_core::info::SignatureInfo>| {
             let mut col = Element::col().width_match().spacing(super::CARD_GAP);
+            if let Some(entry) = &sig.source_entry {
+                col = col.child(signature_source_note(entry));
+            }
             let mut schemes = Element::row().cross(Align::Center).spacing(6);
             let list = sig.schemes();
             if list.is_empty() {
