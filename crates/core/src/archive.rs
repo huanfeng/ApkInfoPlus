@@ -293,7 +293,8 @@ pub fn resolve_split_labels(
         if *size > LIMIT || SplitType::from_split_name(name) != SplitType::Language {
             continue;
         }
-        let split = (|| -> Result<ResourceTable, String> {
+        // 只放 assets 的语言分包（如 `split_config.id.apk`）没有资源表，是正常情况，跳过。
+        let split = (|| -> Result<Option<ResourceTable>, String> {
             let mut f = zip.by_name(name).map_err(|e| e.to_string())?;
             let mut buf = Vec::with_capacity(*size as usize);
             f.by_ref()
@@ -301,14 +302,20 @@ pub fn resolve_split_labels(
                 .read_to_end(&mut buf)
                 .map_err(|e| e.to_string())?;
             let mut apk = crate::zip::Archive::from_bytes(buf).map_err(|e| e.to_string())?;
+            if !apk.contains("resources.arsc") {
+                return Ok(None);
+            }
             let arsc = apk.read("resources.arsc").map_err(|e| e.to_string())?;
-            ResourceTable::parse(&arsc).map_err(|e| e.to_string())
+            ResourceTable::parse(&arsc)
+                .map(Some)
+                .map_err(|e| e.to_string())
         })();
         match split {
-            Ok(split) => {
+            Ok(Some(split)) => {
                 let locales = split.locales();
                 crate::strres::resolve_labels(&[base, &split][..], &locales, meta);
             }
+            Ok(None) => {}
             Err(e) => log::warn!("split {name} resources unreadable: {e}"),
         }
     }
