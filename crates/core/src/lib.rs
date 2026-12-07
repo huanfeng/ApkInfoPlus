@@ -22,6 +22,7 @@ pub mod model;
 pub mod reader;
 pub mod resbrowse;
 pub mod signature;
+pub mod strres;
 pub mod tools;
 pub mod zip;
 

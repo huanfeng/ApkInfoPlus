@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     axml::XmlElement,
     model::{ApkMeta, ResourceFile, ResourceInfo},
+    strres::{StrValue, StringSource},
 };
 
 pub const MANIFEST: &str = "base/manifest/AndroidManifest.xml";
@@ -107,6 +108,15 @@ impl<'a> Message<'a> {
 
 fn item_reference(item: &Message<'_>) -> Option<u32> {
     item.message(1)?.int(2).filter(|id| *id != 0)
+}
+
+/// `@` 资源引用的目标（`?attr` 主题属性不算，字符串解析跟不过去）。
+fn string_reference(item: &Message<'_>) -> Option<u32> {
+    let reference = item.message(1)?;
+    (reference.int(1) != Some(REFERENCE_TYPE_ATTRIBUTE))
+        .then(|| reference.int(2))
+        .flatten()
+        .filter(|id| *id != 0)
 }
 
 fn item_string<'a>(item: &Message<'a>) -> Option<&'a str> {
@@ -314,17 +324,43 @@ pub fn resource_files(bytes: &[u8], module: &str) -> Vec<ResourceFile> {
     out
 }
 
+/// 一个模块里 `string` 类型条目的值（借用 resources.pb 的字节），供应用名 / Activity 名解析。
+#[derive(Default)]
+pub struct BundleStrings<'a>(BTreeMap<u32, Vec<(&'a str, BundleStr<'a>)>>);
+
+enum BundleStr<'a> {
+    Str(&'a str),
+    Ref(u32),
+}
+
+impl StringSource for BundleStrings<'_> {
+    fn string_configs(&self, resource_id: u32) -> Vec<(String, StrValue)> {
+        self.0
+            .get(&resource_id)
+            .into_iter()
+            .flatten()
+            .map(|(locale, v)| {
+                let v = match v {
+                    BundleStr::Str(s) => StrValue::Str(Some((*s).to_owned())),
+                    BundleStr::Ref(id) => StrValue::Ref(*id),
+                };
+                ((*locale).to_owned(), v)
+            })
+            .collect()
+    }
+}
+
 /// 资源路径相对于模块目录。图标渲染复用 APK 的引用解析，资源索引保留 ZIP 内的实际路径。
-pub fn resources(
-    bytes: &[u8],
+///
+/// 返回本模块的字符串条目：应用名可能引用别的模块里的字符串，调用方收齐全部模块后
+/// 再用 [`crate::strres::resolve_labels`] 统一解析（base 在前）。
+pub fn resources<'a>(
+    bytes: &'a [u8],
     module: &str,
     meta: &mut ApkMeta,
     resources: &mut BTreeMap<u32, ResourceInfo>,
-) -> Option<()> {
+) -> Option<BundleStrings<'a>> {
     let table = Message::parse(bytes)?;
-    let label = (module == "base")
-        .then(|| meta.label.as_deref().and_then(crate::apk::parse_res_ref))
-        .flatten();
     let icon = (module == "base")
         .then(|| {
             meta.application_icon
@@ -334,10 +370,7 @@ pub fn resources(
         .flatten();
     let mut locales = BTreeSet::new();
     let mut densities = BTreeSet::new();
-    // 与 APK 的 `ResourceTable::string_value` 一致：默认名取第一个无语言配置，
-    // 都没有时退回任意配置的第一个；各语言也取第一个，night / vNN 等变体不覆盖。
-    let mut default_label = None;
-    let mut fallback_label = None;
+    let mut strings = BundleStrings::default();
     // 单条记录损坏只跳过该记录，已收集的 locale / density 照常合并。
     for package in table.repeated(2) {
         let Some(package) = Message::parse(package) else {
@@ -380,28 +413,29 @@ pub fn resources(
                     if density != 0 && density < 0xFFFE {
                         densities.insert(density);
                     }
-                    if !index_resource {
-                        continue;
-                    }
                     let Some(item) = value.message(2).and_then(|v| v.message(4)) else {
                         continue;
                     };
-                    if Some(id) == label {
-                        if let Some(name) = item_string(&item) {
-                            fallback_label.get_or_insert_with(|| name.to_owned());
-                            if locale.is_empty() {
-                                default_label.get_or_insert_with(|| name.to_owned());
-                            } else {
-                                meta.labels
-                                    .entry(locale.to_owned())
-                                    .or_insert_with(|| name.to_owned());
-                            }
+                    if type_name == "string" {
+                        let v = item_string(&item)
+                            .map(BundleStr::Str)
+                            .or_else(|| string_reference(&item).map(BundleStr::Ref));
+                        if let Some(v) = v {
+                            strings.0.entry(id).or_default().push((locale, v));
                         }
+                    }
+                    if !index_resource {
+                        continue;
                     }
                     let path = item.message(5).and_then(|f| f.string(1));
                     let reference = item_reference(&item);
                     let color = item.message(7).as_ref().and_then(primitive_color);
-                    if path.is_none() && reference.is_none() && color.is_none() {
+                    // 与 APK 一致：`string` 的值只留渲染用得着的 pathData，存进 file_paths。
+                    let value = (type_name == "string")
+                        .then(|| item_string(&item))
+                        .flatten()
+                        .filter(|v| crate::icon::looks_like_path_data(v));
+                    if path.is_none() && reference.is_none() && color.is_none() && value.is_none() {
                         continue;
                     }
                     let info = resources.entry(id).or_insert_with(|| ResourceInfo {
@@ -417,6 +451,9 @@ pub fn resources(
                         }
                         push_unique(&mut info.file_paths, path);
                     }
+                    if let Some(value) = value {
+                        push_unique(&mut info.file_paths, value.to_owned());
+                    }
                     if let Some(reference) = reference {
                         push_unique(&mut info.references, reference);
                     }
@@ -427,16 +464,13 @@ pub fn resources(
             }
         }
     }
-    if let Some(name) = default_label.or(fallback_label) {
-        meta.label = Some(name);
-    }
     meta.locales.extend(locales);
     meta.locales.sort_unstable();
     meta.locales.dedup();
     meta.densities.extend(densities);
     meta.densities.sort_unstable();
     meta.densities.dedup();
-    Some(())
+    Some(strings)
 }
 
 #[cfg(test)]
@@ -494,6 +528,27 @@ mod tests {
 
     fn string_item(s: &str) -> Vec<u8> {
         bytes(2, &bytes(1, s.as_bytes()))
+    }
+
+    /// `@` 引用（Reference.type 缺省即 REFERENCE）。
+    fn ref_item(id: u64) -> Vec<u8> {
+        bytes(1, &int(2, id))
+    }
+
+    /// `?attr` 主题属性引用。
+    fn attr_item(id: u64) -> Vec<u8> {
+        bytes(1, &[int(1, 1), int(2, id)].concat())
+    }
+
+    /// 依次索引各模块（base 在前），再像 `parse_bundle` 那样统一解析应用名。
+    fn index_modules(modules: &[(&str, Vec<u8>)], meta: &mut ApkMeta) {
+        let mut index = BTreeMap::new();
+        let strings: Vec<_> = modules
+            .iter()
+            .map(|(m, data)| resources(data, m, meta, &mut index).unwrap())
+            .collect();
+        let locales = meta.locales.clone();
+        crate::strres::resolve_labels(&strings[..], &locales, meta);
     }
 
     fn file_item(path: &str) -> Vec<u8> {
@@ -646,13 +701,7 @@ mod tests {
             ],
         );
         let mut meta = base_meta();
-        resources(
-            &table(&[ty(2, "string", &[name])]),
-            "base",
-            &mut meta,
-            &mut BTreeMap::new(),
-        )
-        .unwrap();
+        index_modules(&[("base", table(&[ty(2, "string", &[name])]))], &mut meta);
         assert_eq!(meta.label.as_deref(), Some("Default"));
         assert_eq!(meta.labels.get("zh-CN").map(String::as_str), Some("默认"));
         assert_eq!(meta.locales, vec!["zh-CN".to_string()]);
@@ -666,14 +715,71 @@ mod tests {
             &[config_value("en", 0, string_item("English"))],
         );
         let mut meta = base_meta();
-        resources(
-            &table(&[ty(2, "string", &[name])]),
-            "base",
-            &mut meta,
-            &mut BTreeMap::new(),
-        )
-        .unwrap();
+        index_modules(&[("base", table(&[ty(2, "string", &[name])]))], &mut meta);
         assert_eq!(meta.label.as_deref(), Some("English"));
+    }
+
+    #[test]
+    fn label_reference_is_followed_across_modules() {
+        // base: app_name(0x7f020000) = @0x7f020001；title 的翻译在功能模块里。
+        let base = table(&[ty(
+            2,
+            "string",
+            &[
+                entry(0, "app_name", &[config_value("", 0, ref_item(0x7f020001))]),
+                entry(1, "title", &[config_value("", 0, string_item("Opera"))]),
+                entry(2, "launcher", &[config_value("", 0, ref_item(0x7f020001))]),
+            ],
+        )]);
+        let feature = table(&[ty(
+            2,
+            "string",
+            &[entry(
+                1,
+                "title",
+                &[config_value("zh", 0, string_item("欧朋"))],
+            )],
+        )]);
+        let mut meta = base_meta();
+        meta.launchable_activities.push(crate::model::ActivityInfo {
+            label: Some("@res/0x7f020002".into()),
+            ..Default::default()
+        });
+        index_modules(&[("base", base), ("feature", feature)], &mut meta);
+        assert_eq!(meta.label.as_deref(), Some("Opera"));
+        assert_eq!(meta.labels.get("zh").map(String::as_str), Some("欧朋"));
+        assert_eq!(
+            meta.launchable_activities[0].label.as_deref(),
+            Some("Opera")
+        );
+    }
+
+    #[test]
+    fn label_reference_cycle_and_attr_stay_unresolved() {
+        let cyclic = table(&[ty(
+            2,
+            "string",
+            &[
+                entry(0, "app_name", &[config_value("", 0, ref_item(0x7f020001))]),
+                entry(1, "other", &[config_value("", 0, ref_item(0x7f020000))]),
+            ],
+        )]);
+        let mut meta = base_meta();
+        index_modules(&[("base", cyclic)], &mut meta);
+        assert_eq!(meta.label.as_deref(), Some("@res/0x7f020000"));
+
+        let attr = table(&[ty(
+            2,
+            "string",
+            &[entry(
+                0,
+                "app_name",
+                &[config_value("", 0, attr_item(0x7f020000))],
+            )],
+        )]);
+        let mut meta = base_meta();
+        index_modules(&[("base", attr)], &mut meta);
+        assert_eq!(meta.label.as_deref(), Some("@res/0x7f020000"));
     }
 
     #[test]

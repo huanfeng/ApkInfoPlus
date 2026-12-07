@@ -19,6 +19,8 @@ pub struct ApkMeta {
     pub label: Option<String>,
     /// locale → 应用名。
     pub labels: BTreeMap<String, String>,
+    /// `android:label` 原本引用的资源 ID：`label` 解析成字符串后，语言分包靠它补本地化名。
+    pub label_res: Option<u32>,
 
     pub application_name: Option<String>,
     /// `<application android:icon>` 的原始值（通常是 `@res/0x7f...`）。

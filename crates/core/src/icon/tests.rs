@@ -486,6 +486,64 @@ fn nothing_drawn_is_error() {
     assert!(r.render_path("@res/0x7f777777", 64, false).is_err());
 }
 
+/// `pathData="@string/..."`：AnimatedVector 拆出来的 `$avd_*__0` 常把路径放在字符串资源里。
+fn path_ref_apk(path_ref: u32, clip_ref: u32) -> (MemSource, BTreeMap<u32, ResourceInfo>) {
+    let v = format!(
+        r##"<vector {NS} android:width="10dp" android:height="10dp" android:viewportWidth="10" android:viewportHeight="10"><clip-path android:pathData="@res/0x{clip_ref:08x}"/><path android:pathData="@res/0x{path_ref:08x}" android:fillColor="#ff000000"/></vector>"##
+    );
+    let src = MemSource::with(&[("res/drawable/v.xml", v.as_bytes())]);
+    let mut map = BTreeMap::new();
+    // 全图方块；裁剪区只留左半边。
+    map.insert(
+        0x7f140001,
+        res(
+            0x7f140001,
+            "string",
+            "square",
+            &["M0,0h10v10h-10z"],
+            &[],
+            &[],
+        ),
+    );
+    map.insert(
+        0x7f140002,
+        res(0x7f140002, "string", "alias", &[], &[], &[0x7f140001]),
+    );
+    map.insert(
+        0x7f140003,
+        res(0x7f140003, "string", "left", &["M0,0h5v10h-5z"], &[], &[]),
+    );
+    // 循环引用：A → B → A。
+    map.insert(
+        0x7f140008,
+        res(0x7f140008, "string", "loop_a", &[], &[], &[0x7f140009]),
+    );
+    map.insert(
+        0x7f140009,
+        res(0x7f140009, "string", "loop_b", &[], &[], &[0x7f140008]),
+    );
+    (src, map)
+}
+
+#[test]
+fn path_data_reference_is_resolved() {
+    // 路径经一层别名引用；裁剪路径直接引用。
+    let (mut src, map) = path_ref_apk(0x7f140002, 0x7f140003);
+    let mut r = IconRenderer::new(&mut src, &map);
+    let img = r
+        .render_path("res/drawable/v.xml", 10, true)
+        .expect("render");
+    assert_eq!(img_px(&img, 2, 5), [0, 0, 0, 255]);
+    assert_eq!(img_px(&img, 8, 5)[3], 0);
+}
+
+#[test]
+fn path_data_reference_cycle_draws_nothing() {
+    let (mut src, map) = path_ref_apk(0x7f140008, 0x7f140009);
+    let mut r = IconRenderer::new(&mut src, &map);
+    assert!(r.render_path("res/drawable/v.xml", 10, true).is_err());
+}
+
 #[test]
 fn png_roundtrip() {
     let img = RgbaImage {

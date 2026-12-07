@@ -237,9 +237,34 @@ pub(crate) fn fmt(v: f64) -> String {
     }
 }
 
+/// 字符串像不像 VectorDrawable 的 pathData：以 `M` / `m` 开头，只含路径命令字母、数字、
+/// 符号与分隔符。`pathData="@string/..."` 引用的字符串资源靠它在加载时留下，
+/// 翻译文本（`"Menu"` 里的 `n`、`u` 不是路径命令）不会混进来。
+pub fn looks_like_path_data(value: &str) -> bool {
+    let v = value.trim();
+    v.starts_with(['M', 'm'])
+        && v.chars().all(|c| {
+            c.is_ascii_digit()
+                || c.is_ascii_whitespace()
+                || matches!(c, '.' | ',' | '-' | '+' | 'e' | 'E')
+                || "MmLlHhVvCcSsQqTtAaZz".contains(c)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_data_detection() {
+        assert!(looks_like_path_data("M 4 11 L 12 11 Z"));
+        assert!(looks_like_path_data("m12,4.5c-5,0 -9.27,3.11 -11,7.5z"));
+        assert!(looks_like_path_data(" M1e-3,2E2h1v1 "));
+        assert!(!looks_like_path_data("Menu"));
+        assert!(!looks_like_path_data("Opera"));
+        assert!(!looks_like_path_data(""));
+        assert!(!looks_like_path_data("res/drawable/a.xml"));
+    }
 
     #[test]
     fn bounds_of_rect() {

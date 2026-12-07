@@ -77,7 +77,7 @@ impl ApkReader {
         if let Some(arsc) = self.read_file(RESOURCES) {
             match ResourceTable::parse(&arsc) {
                 Ok(table) => {
-                    resolve_label(&table, &mut meta);
+                    crate::strres::resolve_labels(&table, &table.locales(), &mut meta);
                     resolve_icon_paths(&table, &mut meta);
                     meta.locales = table.locales();
                     meta.densities = table.densities();
@@ -149,15 +149,19 @@ impl ApkReader {
                 (!module.contains('/') && module != "base").then_some((module, p.as_str()))
             }),
         );
-        for (module, path) in tables {
-            if let Some(bytes) = self.read_file(path) {
-                if crate::aab::resources(&bytes, module, &mut meta, &mut self.bundle_resources)
-                    .is_none()
-                {
-                    log::warn!("bundle resources unreadable: {path}");
-                }
+        // 各模块字节先全部读出：字符串条目借用它们，应用名可能跨模块引用，要收齐再解析。
+        let blobs: Vec<_> = tables
+            .filter_map(|(module, path)| Some((module, path, self.read_file(path)?)))
+            .collect();
+        let mut strings = Vec::with_capacity(blobs.len());
+        for (module, path, bytes) in &blobs {
+            match crate::aab::resources(bytes, module, &mut meta, &mut self.bundle_resources) {
+                Some(s) => strings.push(s),
+                None => log::warn!("bundle resources unreadable: {path}"),
             }
         }
+        let locales = meta.locales.clone();
+        crate::strres::resolve_labels(&strings[..], &locales, &mut meta);
         Some(meta)
     }
 
@@ -301,25 +305,7 @@ impl ApkReader {
     }
 }
 
-/// 解析 `@res/0x...` 引用；格式不符返回 `None`。
-pub(crate) fn parse_res_ref(value: &str) -> Option<u32> {
-    u32::from_str_radix(value.strip_prefix("@res/0x")?, 16).ok()
-}
-
-/// 应用名：默认配置 + 每个 locale 的本地化值。
-fn resolve_label(table: &ResourceTable, meta: &mut ApkMeta) {
-    let Some(res_id) = meta.label.as_deref().and_then(parse_res_ref) else {
-        return;
-    };
-    if let Some(s) = table.string_value(res_id, None) {
-        meta.label = Some(s);
-    }
-    for locale in table.locales() {
-        if let Some(s) = table.string_value(res_id, Some(&locale)) {
-            meta.labels.insert(locale, s);
-        }
-    }
-}
+pub(crate) use crate::strres::parse_res_ref;
 
 fn resolve_icon_paths(table: &ResourceTable, meta: &mut ApkMeta) {
     let Some(res_id) = meta.application_icon.as_deref().and_then(parse_res_ref) else {

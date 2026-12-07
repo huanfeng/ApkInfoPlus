@@ -1,7 +1,7 @@
 //! 命令行入口：开发期对照 aapt2 用。
 //!
 //! ```text
-//! apkinfo <file.apk|file.aab>                 # aapt2 dump badging 风格摘要
+//! apkinfo <file.apk|file.aab|file.apkm>       # aapt2 dump badging 风格摘要
 //! apkinfo xml <file.apk> [entry]     # 解码二进制 XML（默认 AndroidManifest.xml）
 //! apkinfo res <file.apk|file.aab>             # 列出资源表全部条目
 //! apkinfo libs <file>                # LibChecker 库识别（需内嵌规则包，APK 与归档包都行）
@@ -87,6 +87,12 @@ fn open(path: &str) -> Result<ApkReader, String> {
 }
 
 fn cmd_badging(path: &str) -> Result<String, String> {
+    // 归档包（XAPK / APKM / APKS）走与界面相同的加载流程：会合并分包信息。
+    let p = std::path::Path::new(path);
+    if apkinfo_core::info::ArchiveKind::from_path(p).is_archive() {
+        let loaded = apkinfo_core::load::load(p).map_err(|e| e.to_string())?;
+        return Ok(badging_text(&loaded.info.meta));
+    }
     let mut reader = open(path)?;
     let meta = reader.parse().ok_or("no parsable AndroidManifest.xml")?;
     Ok(badging_text(&meta))

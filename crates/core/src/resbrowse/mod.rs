@@ -370,13 +370,6 @@ fn sniff_ext(b: &[u8]) -> Option<&'static str> {
     Some(ext)
 }
 
-/// 图标渲染等用得着的字符串值，同 `load` 里的过滤：翻译文本不进内存。
-fn keep_for_render(type_name: &str, value: &str) -> bool {
-    matches!(type_name, "drawable" | "mipmap")
-        || value.starts_with("res/")
-        || value.starts_with('#')
-}
-
 /// 列出文件里可浏览的来源：APK 只有自己；归档包是其中每个 APK（base 在前）；
 /// App Bundle 是每个带资源的模块（base 在前）。
 pub fn sources(path: &Path) -> Result<Vec<Source>, String> {
@@ -491,7 +484,7 @@ impl ResBrowser {
                     .unwrap_or_default();
                 let resources = table
                     .as_ref()
-                    .map(|t| t.resources_with(keep_for_render))
+                    .map(|t| t.resources_with(crate::icon::keep_render_string))
                     .unwrap_or_default();
                 (String::new(), entries, resources)
             }
@@ -511,16 +504,33 @@ impl ResBrowser {
 
     /// 导出用的文件内容：`decompile_xml` 时二进制 XML（APK 的 AXML、App Bundle 的 protobuf）
     /// 反编译成文本，反编译失败或其它文件原样返回。
+    ///
+    /// 只读一个文件时用；批量导出用 [`with_file_bytes`](Self::with_file_bytes)。
     pub fn file_bytes(&self, path: &str, decompile_xml: bool) -> Option<Vec<u8>> {
-        let raw = self.read(path)?;
-        let compiled = crate::axml::is_binary_xml(&raw)
-            || (path.to_ascii_lowercase().ends_with(".xml") && !raw.starts_with(b"<"));
-        if decompile_xml && compiled {
-            if let Some(text) = self.decompile_xml(path) {
-                return Some(text.into_bytes());
+        self.with_file_bytes(decompile_xml, |read| read(path))
+    }
+
+    /// 批量版 [`file_bytes`](Self::file_bytes)：整批共用一个渲染器。每建一个渲染器都要把
+    /// 资源表重建一遍索引（大包十几毫秒），逐个文件新建时几千个 XML 要导出好几分钟。
+    pub fn with_file_bytes<R>(
+        &self,
+        decompile_xml: bool,
+        f: impl FnOnce(&mut dyn FnMut(&str) -> Option<Vec<u8>>) -> R,
+    ) -> R {
+        let mut src = ReaderSource(&self.reader);
+        let mut renderer = decompile_xml.then(|| IconRenderer::new(&mut src, &self.resources));
+        let mut read = |path: &str| -> Option<Vec<u8>> {
+            let raw = self.read(path)?;
+            let compiled = crate::axml::is_binary_xml(&raw)
+                || (path.to_ascii_lowercase().ends_with(".xml") && !raw.starts_with(b"<"));
+            if let (Some(renderer), true) = (renderer.as_mut(), compiled) {
+                if let Some(text) = renderer.decompile_xml_uncached(path) {
+                    return Some(text.into_bytes());
+                }
             }
-        }
-        Some(raw)
+            Some(raw)
+        };
+        f(&mut read)
     }
 
     /// 全部资源的数量，按 [`Area`] 与 [`ResKind`] 分开（界面筛选按钮上的计数）。

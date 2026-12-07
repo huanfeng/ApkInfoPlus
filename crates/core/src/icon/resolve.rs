@@ -171,6 +171,8 @@ struct Entry {
     file_paths: Vec<String>,
     colors: Vec<String>,
     references: Vec<String>,
+    /// `string` 类型条目的值（加载时只留下 pathData 这类渲染用得着的）。
+    strings: Vec<String>,
 }
 
 /// 资源表索引（对应 Dart `_ResourceTable`）。
@@ -191,7 +193,14 @@ impl ResTable {
                 display_name,
                 ..Default::default()
             };
-            for p in &info.file_paths {
+            if info.type_name == "string" {
+                e.strings.clone_from(&info.file_paths);
+            }
+            for p in info
+                .file_paths
+                .iter()
+                .filter(|_| info.type_name != "string")
+            {
                 let n = normalize_zip_path(p);
                 if !n.is_empty() && !e.file_paths.contains(&n) {
                     e.file_paths.push(n);
@@ -637,9 +646,43 @@ impl<'a> Resolver<'a> {
     }
 }
 
+impl Resolver<'_> {
+    /// `pathData` 的引用（`@string/...`、`@res/0x...`）→ 路径字符串；跟随引用链，
+    /// 超过 [`MAX_DEPTH`] 层（循环引用）返回 `None`。
+    fn resolve_path_data(&mut self, raw: &str, depth: u32) -> Option<String> {
+        let t = raw.trim();
+        if !t.starts_with('@') {
+            return Some(t.to_string());
+        }
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let id = if let Some(m) = RESOURCE_ID.captures(t) {
+            u32::from_str_radix(&m[1][2..], 16).ok()?
+        } else {
+            let m = NAMED_RESOURCE.captures(t)?;
+            let key = format!(
+                "{}/{}",
+                m[1].to_ascii_lowercase(),
+                m[2].to_ascii_lowercase()
+            );
+            *self.table.by_name.get(&key)?.iter().min()?
+        };
+        let e = self.table.by_id.get(&id)?;
+        if let Some(s) = e.strings.first() {
+            return Some(s.clone());
+        }
+        let next = e.references.first()?.clone();
+        self.resolve_path_data(&next, depth + 1)
+    }
+}
+
 impl PaintResolver for Resolver<'_> {
     fn paint(&mut self, raw: &str) -> Option<Paint> {
         self.resolve_vector_fill(raw, 0)
+    }
+    fn path_data(&mut self, raw: &str) -> Option<String> {
+        self.resolve_path_data(raw, 0)
     }
     fn color(&mut self, raw: &str) -> Option<u32> {
         self.resolve_color_ref(Some(raw), 0)

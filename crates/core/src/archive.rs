@@ -8,11 +8,13 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::arsc::ResourceTable;
 use crate::info::{
     is_abi_token, is_base_split, is_language_token, native_libs_from_entries, split_stem,
     ArchiveKind, NativeLib, ObbEntry, SplitEntry, SplitType,
 };
 use crate::model::ApkMeta;
+use crate::strres::parse_res_ref;
 
 /// manifest.json / info.json 里我们关心的字段（全部可选、类型宽容）。
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -266,6 +268,53 @@ pub fn read_archive(path: &Path) -> Result<ArchiveContents, String> {
     })
 }
 
+/// 语言分包里的应用名翻译。base 的资源表常只有默认值，各语言的字符串拆在
+/// `split_config.<lang>.apk` 里：逐个读语言分包的 resources.arsc（用完即丢），与 base 表
+/// 合并解析（base 在前），补进 `meta.labels`；base 没解析出的应用名 / Activity 名也再试一次。
+pub fn resolve_split_labels(
+    path: &Path,
+    apks: &[(String, u64)],
+    base: &ResourceTable,
+    meta: &mut ApkMeta,
+) -> Result<(), String> {
+    let has_unresolved_activity = meta
+        .launchable_activities
+        .iter()
+        .any(|a| a.label.as_deref().and_then(parse_res_ref).is_some());
+    if meta.label_res.is_none() && !has_unresolved_activity {
+        return Ok(());
+    }
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let mut zip =
+        crate::zip::open_archive(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
+    // 语言分包只有几 MB；上限防 zip bomb。
+    const LIMIT: u64 = 256 * 1024 * 1024;
+    for (name, size) in apks {
+        if *size > LIMIT || SplitType::from_split_name(name) != SplitType::Language {
+            continue;
+        }
+        let split = (|| -> Result<ResourceTable, String> {
+            let mut f = zip.by_name(name).map_err(|e| e.to_string())?;
+            let mut buf = Vec::with_capacity(*size as usize);
+            f.by_ref()
+                .take(LIMIT)
+                .read_to_end(&mut buf)
+                .map_err(|e| e.to_string())?;
+            let mut apk = crate::zip::Archive::from_bytes(buf).map_err(|e| e.to_string())?;
+            let arsc = apk.read("resources.arsc").map_err(|e| e.to_string())?;
+            ResourceTable::parse(&arsc).map_err(|e| e.to_string())
+        })();
+        match split {
+            Ok(split) => {
+                let locales = split.locales();
+                crate::strres::resolve_labels(&[base, &split][..], &locales, meta);
+            }
+            Err(e) => log::warn!("split {name} resources unreadable: {e}"),
+        }
+    }
+    Ok(())
+}
+
 /// 把 manifest.json 的字段覆盖到 base APK 的元信息上（只覆盖有效值）。
 pub fn apply_manifest(meta: &mut ApkMeta, m: &ArchiveManifest) {
     if let Some(p) = &m.package_name {
@@ -283,8 +332,9 @@ pub fn apply_manifest(meta: &mut ApkMeta, m: &ArchiveManifest) {
     if let Some(v) = m.target_sdk.filter(|v| *v > 0) {
         meta.target_sdk_version = Some(v);
     }
-    if meta.label.is_none() {
-        meta.label = m.name.clone();
+    // 资源表里解析不出（仍是 `@res/0x...`）时，也用归档清单里的应用名。
+    if meta.label.is_none() || crate::strres::label_unresolved(meta) {
+        meta.label = m.name.clone().or(meta.label.take());
     }
     if meta.permissions.is_empty() {
         meta.permissions = m.permissions.clone();

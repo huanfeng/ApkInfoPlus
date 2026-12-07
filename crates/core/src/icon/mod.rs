@@ -21,6 +21,7 @@ use crate::model::ResourceInfo;
 
 pub use candidates::{banner_candidates, collect_candidates, IconCandidate, IconKind};
 pub use original::{zip_files, OriginalFile};
+pub(crate) use path::looks_like_path_data;
 
 /// 图标文件访问。
 pub trait IconSource {
@@ -128,6 +129,13 @@ impl<'a> IconRenderer<'a> {
         Some(original::to_text_xml(&self.res, &root))
     }
 
+    /// 同 [`decompile_xml`](Self::decompile_xml)，但不进解析缓存：批量导出几千个 XML 时，
+    /// 缓存只会把每份解析树都留在内存里直到导出结束。
+    pub fn decompile_xml_uncached(&mut self, path: &str) -> Option<String> {
+        let root = self.res.read_file(path).and_then(|b| xml::parse_root(&b))?;
+        Some(original::to_text_xml(&self.res, &root))
+    }
+
     /// 「导出原始文件」的内容：位图原样返回；XML 反编译为文本；
     /// 引用了其它文件（adaptive-icon 的前景 / 背景等）时连同它们一起打成 zip。
     pub fn export_original(&mut self, c: &IconCandidate) -> Option<Vec<u8>> {
@@ -143,6 +151,15 @@ impl<'a> IconRenderer<'a> {
                 .ok(),
         }
     }
+}
+
+/// 渲染图标 / 预览资源要用到的字符串值：drawable / mipmap 的值、`res/` 路径、颜色字面量，
+/// 以及被 `pathData="@string/..."` 引用的路径数据。其余字符串（翻译文本）不进内存。
+pub fn keep_render_string(type_name: &str, value: &str) -> bool {
+    matches!(type_name, "drawable" | "mipmap")
+        || value.starts_with("res/")
+        || value.starts_with('#')
+        || (type_name == "string" && looks_like_path_data(value))
 }
 
 /// XML 文件（二进制 AXML、App Bundle 的 protobuf 或文本）的根元素名；不是 XML 时为 `None`。

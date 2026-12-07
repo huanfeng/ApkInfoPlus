@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use crate::axml::read_pool_string;
 use crate::model::{ResourceFile, ResourceInfo};
 use crate::reader::{ByteReader, Eof};
+use crate::strres::{StrValue, StringSource};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArscError {
@@ -612,31 +613,9 @@ impl ResourceTable {
     }
 
     /// 按资源 ID 取字符串值；`locale` 为 `None` 时取默认配置（找不到再退任意配置）。
+    /// 值是引用时跟到目标，规则见 [`crate::strres::resolve`]。
     pub fn string_value(&self, resource_id: u32, locale: Option<&str>) -> Option<String> {
-        let (spec, entry) = self.find_type_spec(resource_id)?;
-        let locale = locale.filter(|l| !l.is_empty());
-        for cfg in &spec.configs {
-            let cl = cfg.config.locale();
-            let matched = match locale {
-                Some(l) => cl == l,
-                None => cl.is_empty(),
-            };
-            if !matched {
-                continue;
-            }
-            // 与 Dart 一致：命中字符串类型条目即返回（即使索引越界返回 None）
-            if let Some(s) = self.entry_string(cfg, entry) {
-                return s;
-            }
-        }
-        if locale.is_none() {
-            for cfg in &spec.configs {
-                if let Some(s) = self.entry_string(cfg, entry) {
-                    return s;
-                }
-            }
-        }
-        None
+        crate::strres::resolve(self, resource_id, locale)
     }
 
     /// 按资源 ID 取文件路径：优先指定 density → 默认 density → 任意配置。
@@ -1070,6 +1049,28 @@ fn read_entry(r: &mut ByteReader, limit: usize, budget: &mut usize) -> Result<Re
 
 // ---------------------------------------------------------------------------
 
+impl StringSource for ResourceTable {
+    fn string_configs(&self, resource_id: u32) -> Vec<(String, StrValue)> {
+        let Some((spec, entry)) = self.find_type_spec(resource_id) else {
+            return Vec::new();
+        };
+        spec.configs
+            .iter()
+            .filter_map(|cfg| {
+                let v = cfg.entry(entry)?.value?;
+                let value = if v.is_string() {
+                    StrValue::Str(self.global_strings.get(v.data))
+                } else if v.is_reference() {
+                    StrValue::Ref(v.data)
+                } else {
+                    return None;
+                };
+                Some((cfg.config.locale(), value))
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1446,6 +1447,12 @@ mod tests {
         );
         assert_eq!(t.string_value(0x7f010000, Some("fr")), None);
         assert_eq!(t.string_value(0x7f990000, None), None);
+        // 值是引用（如 `@string/app_name_title`）时跟到目标；各语言沿用同一语言取目标。
+        assert_eq!(t.string_value(0x7f020001, None).as_deref(), Some("App"));
+        assert_eq!(
+            t.string_value(0x7f020001, Some("zh-CN")).as_deref(),
+            Some("应用")
+        );
         assert_eq!(t.locales(), vec!["zh-CN", "ast"]);
         assert_eq!(t.densities(), vec![160, 480]);
         assert_eq!(

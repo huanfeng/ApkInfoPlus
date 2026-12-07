@@ -138,6 +138,14 @@ fn preview_and_single_exports() {
         &b.file_bytes(&vec, false).unwrap()
     ));
     assert_eq!(b.file_bytes("assets/readme.txt", true).unwrap(), b"root");
+    // 批量读取共用一个渲染器，结果与逐个读取一致。
+    for decompile in [true, false] {
+        let paths = [vec.as_str(), "assets/readme.txt", "assets/missing"];
+        let batch: Vec<_> =
+            b.with_file_bytes(decompile, |read| paths.iter().map(|p| read(p)).collect());
+        let single: Vec<_> = paths.iter().map(|p| b.file_bytes(p, decompile)).collect();
+        assert_eq!(batch, single);
+    }
     assert_eq!(b.counts(Area::Assets).get(&ResKind::Font), Some(&2));
 }
 

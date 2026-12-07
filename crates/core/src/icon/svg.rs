@@ -77,6 +77,10 @@ pub(crate) trait PaintResolver {
     fn paint(&mut self, raw: &str) -> Option<Paint>;
     /// 解析纯颜色（渐变 item 等）。
     fn color(&mut self, raw: &str) -> Option<u32>;
+    /// `pathData` 原始值 → 路径字符串（值可能是 `@string/...` 引用）；解析不出返回 `None`。
+    fn path_data(&mut self, raw: &str) -> Option<String> {
+        (!raw.trim_start().starts_with('@')).then(|| raw.to_string())
+    }
 }
 
 /// 只认字面量的解析器（单元测试用）。
@@ -456,7 +460,10 @@ impl<'r> SvgBuilder<'r> {
                 "group" => self.emit_group(out, child, alpha),
                 "path" => self.emit_path(out, child, alpha),
                 "clip-path" => {
-                    let Some(d) = attr(child, "pathData").filter(|d| !d.trim().is_empty()) else {
+                    let Some(d) = attr(child, "pathData")
+                        .and_then(|d| self.res.path_data(d))
+                        .filter(|d| !d.trim().is_empty())
+                    else {
                         continue;
                     };
                     let id = self.new_id("clip");
@@ -468,7 +475,7 @@ impl<'r> SvgBuilder<'r> {
                     let _ = writeln!(
                         self.defs,
                         "<clipPath id=\"{id}\"><path d=\"{}\"{rule}/></clipPath>",
-                        esc(d)
+                        esc(&d)
                     );
                     let _ = writeln!(out, "<g clip-path=\"url(#{id})\">");
                     open += 1;
@@ -536,9 +543,13 @@ impl<'r> SvgBuilder<'r> {
     }
 
     fn emit_path(&mut self, out: &mut String, p: &XmlElement, alpha: f32) {
-        let Some(raw_d) = attr(p, "pathData").map(str::trim).filter(|d| !d.is_empty()) else {
+        let Some(raw_d) = attr(p, "pathData").and_then(|d| self.res.path_data(d)) else {
             return;
         };
+        let raw_d = raw_d.trim();
+        if raw_d.is_empty() {
+            return;
+        }
         let ts = parse_dimension(attr(p, "trimPathStart"), 0.0);
         let te = parse_dimension(attr(p, "trimPathEnd"), 1.0);
         let to = parse_dimension(attr(p, "trimPathOffset"), 0.0);
