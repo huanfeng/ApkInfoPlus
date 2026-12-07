@@ -10,6 +10,7 @@ mod icons;
 mod libs;
 mod logging;
 mod state;
+mod text_excerpt;
 mod theme;
 mod tools;
 mod ui;

@@ -33,8 +33,9 @@ const PREVIEW_W: i32 = 320;
 const PREVIEW_SIZE: u32 = 256;
 /// 单项「导出 PNG」时矢量的边长。
 const EXPORT_PNG_SIZE: u32 = 1024;
-/// 「其他」类文件只在小于这个大小且是 UTF-8 时当文本预览。
-const TEXT_PREVIEW_MAX: usize = 256 * 1024;
+/// 「其他」类文件只在小于这个大小且是 UTF-8 时当文本预览。预览框只显示节选
+/// （见 `text_excerpt`），这个上限只决定「复制内容」能不能拿到全文。
+const TEXT_PREVIEW_MAX: usize = 2 * 1024 * 1024;
 /// 选中行的底色（亮暗主题都看得出）。
 const SELECTED_BG: Color = Color::rgba(0x2F, 0x7B, 0xF5, 0x24);
 
@@ -66,8 +67,10 @@ pub struct ResPreview {
     pub image: Option<RgbaImage>,
     /// 位图的原始像素尺寸。
     pub dims: Option<(u32, u32)>,
-    /// XML 反编译文本 / 小文本文件内容。
+    /// XML 反编译文本 / 小文本文件内容（完整原文，复制用）。
     pub text: Option<String>,
+    /// 预览框里显示的节选（见 `text_excerpt`）。
+    pub excerpt: Option<crate::text_excerpt::Excerpt>,
 }
 
 pub enum ResMsg {
@@ -387,6 +390,7 @@ fn select(state: &AppState, doc: &Doc, item: usize, variant: usize) {
             variant,
             image: None,
             dims: None,
+            excerpt: Some(excerpt(&e)),
             text: Some(e),
         });
         let _ = tx.send(Msg::Res(ResMsg::Preview {
@@ -429,14 +433,28 @@ fn build_preview(browser: &ResBrowser, it: &ResItem, item: usize, variant: usize
             variant,
             image,
             dims,
+            // 节选也在后台线程里算：几百 KB 的文本逐字符扫一遍不该占界面线程。
+            excerpt: text.as_deref().map(excerpt),
             text,
         }
     }
 }
 
+/// 预览框显示的节选：大文本一整行交给文本框排版会卡死界面。
+fn excerpt(text: &str) -> crate::text_excerpt::Excerpt {
+    use crate::text_excerpt::{excerpt, LINE_CHARS, MAX_BYTES};
+    excerpt(text, MAX_BYTES, LINE_CHARS)
+}
+
 fn apply_preview(doc: &Doc, preview: ResPreview) {
     let r = &doc.res;
-    r.preview_text.set(preview.text.clone().unwrap_or_default());
+    r.preview_text.set(
+        preview
+            .excerpt
+            .as_ref()
+            .map(|e| e.text.clone())
+            .unwrap_or_default(),
+    );
     r.show_source.set(usize::from(
         preview.image.is_none() && preview.text.is_some(),
     ));
@@ -1112,9 +1130,28 @@ fn preview_body(state: &AppState, doc: &Rc<Doc>, p: &ResPreview) -> Element {
         });
     }
     if has_text {
-        let text = readonly_text_block(r.preview_text, 200)
-            .font_family(mono_family())
-            .font_size(12.0);
+        let mut text = Element::col().width_match().spacing(4).child(
+            readonly_text_block(r.preview_text, 200)
+                .font_family(mono_family())
+                .font_size(12.0),
+        );
+        if let Some(e) = &p.excerpt {
+            let note = match (e.truncated, e.folded) {
+                (true, _) => Some(t!(
+                    "res.text_truncated",
+                    size = format_file_size(crate::text_excerpt::MAX_BYTES as u64)
+                )),
+                (false, true) => Some(t!("res.text_folded")),
+                _ => None,
+            };
+            if let Some(note) = note {
+                text = text.child(
+                    Element::label(note)
+                        .font_size(11.5)
+                        .fg_role(Role::TextSubtle),
+                );
+            }
+        }
         col = col.child(if has_image {
             text.visible_when(move || show_source.get() == 1)
         } else {
@@ -1247,6 +1284,18 @@ fn preview_body(state: &AppState, doc: &Rc<Doc>, p: &ResPreview) -> Element {
                 .neutral()
                 .outline_soft()
                 .on_click(move |ctx| export_single(&st, &d, ctx, &item, &v, Single::Svg)),
+        );
+    }
+    if let Some(full) = p.text.clone() {
+        buttons = buttons.child(
+            Element::button(t!("res.copy_text"))
+                .small()
+                .neutral()
+                .outline_soft()
+                .on_click(move |ctx| {
+                    ctx.clipboard_set(&full);
+                    ctx.toast_ok(tr!("action.copied", content = tr!("res.text_content")));
+                }),
         );
     }
     let name = item.display_name();
