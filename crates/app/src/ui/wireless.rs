@@ -16,6 +16,12 @@ use crate::state::{AppState, Msg};
 
 /// adb 等不到手机响应时会一直挂着（地址填错、不在同一网络），到点就放弃。
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// 配对后新版 Android 会经 mDNS 自动连上（设备名形如 `adb-…._adb-tls-connect._tcp`），
+/// 要过一会儿才出现在 `adb devices` 里；等这么久再刷新。
+///
+/// 只刷新这一次：安装子窗在下一次输入前不会按新列表重建，两次刷新之间没有输入时，
+/// 第二次会回收子窗上仍挂着的那代行信号（见 `install::RowScope`）。
+const AUTO_CONNECT_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub struct WirelessState {
@@ -59,7 +65,6 @@ pub enum Outcome {
 
 pub struct WirelessMsg {
     pub op: Op,
-    pub addr: String,
     pub outcome: Outcome,
 }
 
@@ -75,16 +80,6 @@ const STATUS: [(&str, Role); 9] = [
     ("install.wireless.invalid_code", Role::Danger),
     ("install.no_adb", Role::Danger),
 ];
-
-/// 地址里的主机部分（去掉端口）：配对成功后给「连接」预填，用户只需补端口。
-fn address_host(addr: &str) -> &str {
-    if addr.starts_with('[') {
-        return addr
-            .split_once(']')
-            .map_or(addr, |(h, _)| &addr[..h.len() + 1]);
-    }
-    addr.rsplit_once(':').map_or(addr, |(h, _)| h)
-}
 
 pub fn open(state: &AppState) {
     let w = &state.install.wireless;
@@ -159,7 +154,7 @@ fn start(state: &AppState, op: Op) {
                 }
             }
         };
-        let _ = tx.send(Msg::Wireless(WirelessMsg { op, addr, outcome }));
+        let _ = tx.send(Msg::Wireless(WirelessMsg { op, outcome }));
     });
 }
 
@@ -180,12 +175,7 @@ pub fn on_msg(state: &AppState, ctx: &mut EventCtx, msg: WirelessMsg) {
                 w.detail.set(line);
                 w.status.set("install.wireless.paired");
                 w.pair_code.set(String::new());
-                // 连接端口与配对端口不同，只预填主机，端口由用户照手机上的「IP 地址和端口」补上。
-                if w.connect_addr.with(|a| a.trim().is_empty()) {
-                    w.connect_addr.set(format!("{}:", address_host(&msg.addr)));
-                }
-                // 配对后 adb 可能经 mDNS 自动连上，刷新一次看看。
-                crate::ui::install::refresh_devices(state, ctx);
+                crate::ui::install::refresh_devices_after(state, AUTO_CONNECT_WAIT);
             }
             Op::Connect => {
                 w.status.set("");
@@ -308,16 +298,4 @@ pub fn build_dialog(state: &AppState) -> Element {
         body,
         footer,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn host_strips_port() {
-        assert_eq!(address_host("192.168.1.5:37123"), "192.168.1.5");
-        assert_eq!(address_host("[fe80::1]:37123"), "[fe80::1]");
-        assert_eq!(address_host("192.168.1.5"), "192.168.1.5");
-    }
 }

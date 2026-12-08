@@ -336,7 +336,12 @@ fn window(state: &AppState) -> WindowRequest {
         .content(move || build_window(&st))
 }
 
-pub fn refresh_devices(state: &AppState, ctx: &mut EventCtx) {
+pub fn refresh_devices(state: &AppState, _ctx: &mut EventCtx) {
+    refresh_devices_after(state, std::time::Duration::ZERO);
+}
+
+/// 等 `delay` 之后再取设备列表，期间设备卡片显示「正在获取设备列表…」。
+pub fn refresh_devices_after(state: &AppState, delay: std::time::Duration) {
     let ins = &state.install;
     let Some(adb) = crate::tools::resolve_adb(state) else {
         ins.no_adb.set(true);
@@ -344,12 +349,12 @@ pub fn refresh_devices(state: &AppState, ctx: &mut EventCtx) {
         ins.devices.set(Vec::new());
         return;
     };
-    let _ = ctx;
     ins.no_adb.set(false);
     ins.device_error.set(String::new());
     ins.loading_devices.set(true);
     let tx = state.tx.clone();
     thread::spawn(move || {
+        thread::sleep(delay);
         let result = apkinfo_core::adb::list_devices(&adb);
         let _ = tx.send(Msg::Devices(result));
     });
