@@ -102,21 +102,48 @@ pub struct InstallState {
     pub tally: Rc<RefCell<HashMap<String, (u32, u32)>>>,
     /// 本轮安装的安装包（`files` 里的下标），与安装线程里的顺序一致。
     pub batch: Rc<RefCell<Vec<usize>>>,
-    /// 安装包 / 分包 / 设备行的信号各归一个作用域：每次重建整批回收，否则每开一次就漏一批。
-    /// `ManuallyDrop`：进程退出时信号 arena（线程局部）可能先于 AppState 销毁，
-    /// 那时再 dispose 会撞 TLS 已析构而 abort；这几个作用域只在重建时手动回收。
-    pub file_scope: Rc<RefCell<std::mem::ManuallyDrop<windui::signal::SignalScope>>>,
-    pub split_scope: Rc<RefCell<std::mem::ManuallyDrop<windui::signal::SignalScope>>>,
-    /// 设备行的信号同理（刷新时只给新设备建信号，但旧设备消失后要能回收）。
-    pub device_scope: Rc<RefCell<std::mem::ManuallyDrop<windui::signal::SignalScope>>>,
+    /// 安装包 / 分包 / 设备行的信号各归一个作用域，重建时回收旧的一批（见 [`RowScope`]），
+    /// 否则每开一次、每刷新一次就漏一批。
+    pub file_scope: Rc<RefCell<RowScope>>,
+    pub split_scope: Rc<RefCell<RowScope>>,
+    pub device_scope: Rc<RefCell<RowScope>>,
     /// 无线调试对话框。
     pub wireless: super::wireless::WirelessState,
 }
 
-fn new_scope() -> Rc<RefCell<std::mem::ManuallyDrop<windui::signal::SignalScope>>> {
-    Rc::new(RefCell::new(std::mem::ManuallyDrop::new(
-        windui::signal::SignalScope::new(),
-    )))
+/// 一组列表行的信号作用域，回收**延后一代**。
+///
+/// 行列表换新后，旧行的节点不一定马上从界面上拆掉：安装窗口是独立子窗，主窗消息
+/// （设备刷新、无线配对结果、再次点「安装」）改了列表，子窗要到自己下一帧才按新数据重建，
+/// 在那之前的一次鼠标按下仍会遍历旧节点、读旧信号——当场回收就会读到已回收的句柄而 panic，
+/// 又因为发生在窗口过程里而直接 abort。所以换新时只回收上一代：它至少隔了一次换新，
+/// 节点早已拆掉（与 `AppState::remove_doc` 的延后回收同理）。
+///
+/// `ManuallyDrop`：进程退出时信号 arena（线程局部）可能先于 AppState 销毁，
+/// 那时再 dispose 会撞 TLS 已析构而 abort；这里只在换新时手动回收。
+pub struct RowScope {
+    current: std::mem::ManuallyDrop<windui::signal::SignalScope>,
+    retired: std::mem::ManuallyDrop<windui::signal::SignalScope>,
+}
+
+impl RowScope {
+    fn new() -> Self {
+        Self {
+            current: std::mem::ManuallyDrop::new(windui::signal::SignalScope::new()),
+            retired: std::mem::ManuallyDrop::new(windui::signal::SignalScope::new()),
+        }
+    }
+
+    /// 回收上一代、让当前这代退役，返回给新一批行用的（已清空的）作用域。
+    fn renew(&mut self) -> &mut windui::signal::SignalScope {
+        self.retired.dispose();
+        std::mem::swap(&mut self.current, &mut self.retired);
+        &mut self.current
+    }
+}
+
+fn new_scope() -> Rc<RefCell<RowScope>> {
+    Rc::new(RefCell::new(RowScope::new()))
 }
 
 impl InstallState {
@@ -202,10 +229,8 @@ pub fn open(state: &AppState, ctx: &mut EventCtx) {
     }) else {
         return;
     };
-    // 先把旧行清掉再回收旧信号：host_signal 下一帧按新数据重建，不会再读到已回收的句柄。
-    ins.files.set(Vec::new());
-    let mut scope = ins.file_scope.borrow_mut();
-    scope.dispose();
+    let mut rows_scope = ins.file_scope.borrow_mut();
+    let scope = rows_scope.renew();
     let docs = state.docs.get();
     let rows: Vec<FileRow> = scope.collect(|| {
         docs.iter()
@@ -233,7 +258,7 @@ pub fn open(state: &AppState, ctx: &mut EventCtx) {
             })
             .collect()
     });
-    drop(scope);
+    drop(rows_scope);
     ins.files.set(rows);
     ins.splits_doc.set(0);
     sync_splits(state);
@@ -267,9 +292,8 @@ fn sync_splits(state: &AppState) {
         return;
     }
     ins.splits_doc.set(target_id);
-    ins.splits.set(Vec::new());
-    let mut scope = ins.split_scope.borrow_mut();
-    scope.dispose();
+    let mut rows_scope = ins.split_scope.borrow_mut();
+    let scope = rows_scope.renew();
     let rows: Vec<SplitRow> = match &target {
         Some(f) => scope.collect(|| {
             f.info
@@ -285,7 +309,7 @@ fn sync_splits(state: &AppState) {
         }),
         None => Vec::new(),
     };
-    drop(scope);
+    drop(rows_scope);
     ins.splits.set(rows);
     ins.refresh_counts();
 }
@@ -354,9 +378,8 @@ pub fn on_devices(state: &AppState, _ctx: &mut EventCtx, result: Result<Vec<AdbD
                     })
                     .collect()
             });
-            ins.devices.set(Vec::new());
-            let mut scope = ins.device_scope.borrow_mut();
-            scope.dispose();
+            let mut rows_scope = ins.device_scope.borrow_mut();
+            let scope = rows_scope.renew();
             let rows = scope.collect(|| {
                 list.into_iter()
                     .map(|d| {
@@ -373,7 +396,7 @@ pub fn on_devices(state: &AppState, _ctx: &mut EventCtx, result: Result<Vec<AdbD
                     })
                     .collect::<Vec<_>>()
             });
-            drop(scope);
+            drop(rows_scope);
             ins.devices.set(rows);
             ins.device_error.set(String::new());
         }
@@ -1309,4 +1332,22 @@ fn log_section(state: &AppState) -> Element {
         )
         .child(crate::ui::readonly_text_block(log, 110).font_family(super::mono_family()))
         .visible_when(move || log.with(|l| !l.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_scope_keeps_previous_generation_alive() {
+        let mut rows = RowScope::new();
+        let first = rows.renew().collect(|| signal(1));
+        let second = rows.renew().collect(|| signal(2));
+        // 换新一次后，上一代的行仍可能挂在还没重建的子窗上，必须还能读。
+        assert_eq!(first.try_get(), Some(1));
+        rows.renew();
+        // 再换一次才回收它；当前代之前的那一代仍在。
+        assert_eq!(first.try_get(), None);
+        assert_eq!(second.try_get(), Some(2));
+    }
 }
