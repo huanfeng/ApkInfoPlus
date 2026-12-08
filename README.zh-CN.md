@@ -90,7 +90,8 @@ scoop install apkinfoplus
 | Scoop | `<scoop>\persist\apkinfoplus` | `<scoop>\persist\apkinfoplus\data` |
 
 程序同目录下有名为 `portable` 的空文件（或已有 `config.toml`）时进入便携模式。
-Scoop 安装会自动识别，配置在 `scoop update` 后仍保留；首次启动时会把之前 `%APPDATA%` 里的配置复制过来。
+Scoop 清单使用便携模式，并持久化 `config.toml` 与 `data`，配置在 `scoop update` 后仍保留；
+清单首次启用时会把之前 `%APPDATA%` 里的配置复制过来。
 实际使用的路径可在「设置 → 关于」里看到。
 
 ## 快捷键

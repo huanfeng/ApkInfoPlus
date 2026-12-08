@@ -89,8 +89,9 @@ scoop install apkinfoplus
 | Scoop | `<scoop>\persist\apkinfoplus` | `<scoop>\persist\apkinfoplus\data` |
 
 Portable mode turns on when an empty file named `portable` (or a `config.toml`) sits next to the executable.
-Scoop installs are detected automatically, so settings survive `scoop update`; settings from an earlier
-install in `%APPDATA%` are copied over on first launch. Settings → About shows the path in use.
+The Scoop manifest uses portable mode and persists `config.toml` and `data`, so settings survive `scoop update`;
+settings from an earlier install in `%APPDATA%` are copied over when the manifest first sets this up.
+Settings → About shows the path in use.
 
 ## Keyboard shortcuts
 

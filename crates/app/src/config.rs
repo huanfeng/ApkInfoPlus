@@ -1,5 +1,6 @@
-//! 应用配置：TOML 文件 `config.toml`，位置见 [`Storage`]：平台配置目录、
-//! 便携模式下的 exe 同目录，或 Scoop 的持久化目录。
+//! 应用配置：TOML 文件 `config.toml`，位置见 [`Storage`]：平台配置目录，
+//! 或便携模式下的 exe 同目录。Scoop 安装走便携模式：清单用 `persist` 把
+//! `config.toml` 与 `data` 链到持久化目录（见 README「配置存放位置」）。
 //!
 //! 字段都给默认值，缺失或类型不对的字段回退默认而不是整份失败——用户手改配置时
 //! 一处笔误不应把全部设置清零。
@@ -149,23 +150,14 @@ pub enum Storage {
     Standard,
     /// 便携：exe 同目录有 `portable` 标记文件或 `config.toml`，配置与数据都放 exe 旁边。
     Portable(PathBuf),
-    /// Scoop 安装：放 `<scoop>/persist/<app>`，升级（换版本目录）后仍保留。
-    Scoop(PathBuf),
 }
 
 impl Storage {
-    /// 按 exe 路径判定。Scoop 优先：Scoop 的版本目录升级时会被替换，
-    /// 即使里面有 `portable` 标记也不能把配置写进去。
+    /// 按 exe 所在目录判定。
     pub fn detect(exe: &Path) -> Storage {
         let Some(exe_dir) = exe.parent() else {
             return Storage::Standard;
         };
-        // Scoop 只有 Windows 版；别的平台不按目录名猜，免得误判。
-        if cfg!(any(windows, test)) {
-            if let Some(persist) = scoop_persist_dir(exe_dir) {
-                return Storage::Scoop(persist);
-            }
-        }
         if exe_dir.join(PORTABLE_MARKER).exists() || exe_dir.join("config.toml").is_file() {
             return Storage::Portable(exe_dir.to_path_buf());
         }
@@ -184,7 +176,7 @@ impl Storage {
     fn root(&self) -> Option<&Path> {
         match self {
             Storage::Standard => None,
-            Storage::Portable(p) | Storage::Scoop(p) => Some(p),
+            Storage::Portable(p) => Some(p),
         }
     }
 
@@ -201,22 +193,6 @@ impl Storage {
             None => standard_data_dir(),
         }
     }
-}
-
-/// exe 位于 `<scoop>/apps/<app>/<版本或 current>/` 且 `<scoop>/shims` 存在时，
-/// 返回 `<scoop>/persist/<app>`。
-fn scoop_persist_dir(exe_dir: &Path) -> Option<PathBuf> {
-    let app_dir = exe_dir.parent()?;
-    let app_name = app_dir.file_name()?;
-    let apps = app_dir.parent()?;
-    if !apps.file_name()?.eq_ignore_ascii_case("apps") {
-        return None;
-    }
-    let root = apps.parent()?;
-    if !root.join("shims").is_dir() {
-        return None;
-    }
-    Some(root.join("persist").join(app_name))
 }
 
 fn standard_config_dir() -> PathBuf {
@@ -252,9 +228,6 @@ pub fn log_path() -> PathBuf {
 impl Config {
     pub fn load() -> Config {
         let path = config_path();
-        if matches!(Storage::current(), Storage::Scoop(_)) {
-            migrate_standard_config(&path);
-        }
         match fs::read_to_string(&path) {
             Ok(text) => match toml::from_str::<Config>(&text) {
                 Ok(c) => c,
@@ -274,6 +247,8 @@ impl Config {
         }
         match toml::to_string_pretty(self) {
             Ok(text) => {
+                // 必须原地写（截断后写入），不能「写临时文件再改名」：Scoop 的 `persist`
+                // 把 config.toml 硬链接到持久化目录，改名会断开链接，升级后设置就丢了。
                 if let Err(e) = fs::write(&path, text) {
                     log::warn!("写配置失败: {} ({})", e, path.display());
                 }
@@ -294,25 +269,6 @@ impl Config {
                 data_dir().join(p)
             }
         }
-    }
-}
-
-/// 改用 Scoop 持久化目录后的第一次启动：把标准目录里的旧配置复制过来，
-/// 免得已有设置丢失。目标已存在则什么都不做。
-fn migrate_standard_config(target: &Path) {
-    migrate_config(&standard_config_dir().join("config.toml"), target);
-}
-
-fn migrate_config(source: &Path, target: &Path) {
-    if target.exists() || !source.is_file() {
-        return;
-    }
-    if let Some(dir) = target.parent() {
-        let _ = fs::create_dir_all(dir);
-    }
-    match fs::copy(source, target) {
-        Ok(_) => log::info!("已迁移配置 {} -> {}", source.display(), target.display()),
-        Err(e) => log::warn!("迁移配置失败: {} ({})", e, source.display()),
     }
 }
 
@@ -393,42 +349,9 @@ mod tests {
     }
 
     #[test]
-    fn scoop_install_uses_persist_dir() {
-        let t = TempDir::new("scoop");
-        let ver = t.0.join("apps").join("apkinfoplus").join("current");
-        fs::create_dir_all(&ver).unwrap();
-        fs::create_dir_all(t.0.join("shims")).unwrap();
-        // 版本目录里的 portable 标记不生效：升级时会被清掉。
-        fs::write(ver.join(PORTABLE_MARKER), "").unwrap();
-        let s = Storage::detect(&ver.join("apkinfoplus.exe"));
-        let persist = t.0.join("persist").join("apkinfoplus");
-        assert_eq!(s, Storage::Scoop(persist.clone()));
-        assert_eq!(s.config_dir(), persist);
-        assert_eq!(s.data_dir(), persist.join("data"));
-    }
-
-    #[test]
-    fn apps_dir_without_shims_is_not_scoop() {
-        let t = TempDir::new("noshims");
-        let ver = t.0.join("apps").join("apkinfoplus").join("0.5.0");
-        fs::create_dir_all(&ver).unwrap();
-        assert_eq!(
-            Storage::detect(&ver.join("apkinfoplus.exe")),
-            Storage::Standard
-        );
-    }
-
-    #[test]
-    fn migrate_copies_only_when_target_missing() {
-        let t = TempDir::new("migrate");
-        let src = t.0.join("old.toml");
-        let dst = t.0.join("persist").join("config.toml");
-        fs::write(&src, "language = \"en\"\n").unwrap();
-        migrate_config(&src, &dst);
-        assert_eq!(fs::read_to_string(&dst).unwrap(), "language = \"en\"\n");
-
-        fs::write(&src, "language = \"ja\"\n").unwrap();
-        migrate_config(&src, &dst);
-        assert_eq!(fs::read_to_string(&dst).unwrap(), "language = \"en\"\n");
+    fn empty_config_file_means_defaults() {
+        // Scoop 清单首次安装时放的是空的 config.toml。
+        let back: Config = toml::from_str("").unwrap();
+        assert_eq!(back, Config::default());
     }
 }
