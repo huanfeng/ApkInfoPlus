@@ -551,7 +551,8 @@ impl PermRow {
 }
 
 const PERM_NAME_W: i32 = 300;
-const PERM_LEVEL_W: i32 = 76;
+/// 风险列：要放得下最长的风险等级标签（俄语「Системный」等），否则徽章会折行。
+const PERM_LEVEL_W: i32 = 100;
 /// 行尾复制按钮占的宽度，表头要空出同样的位置才对得齐。
 const PERM_COPY_W: i32 = 24;
 

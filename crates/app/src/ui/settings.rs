@@ -222,6 +222,20 @@ pub fn apply_theme(state: &AppState) {
 }
 
 /// 解析出的 adb 路径；找不到时返回空串，由界面显示「未找到」（跟随语言）。
+/// 设置行下方的一行路径：占满整行宽、最多两行、中间省略。
+///
+/// 不塞进 `setting_row` 的控件区：那里的宽度按控件自然宽给，定宽的路径加上按钮在长文案
+/// （如俄语）下会把左侧标签挤没、整行溢出卡片。
+fn path_line(text: impl Into<TextContent>) -> Element {
+    Element::label(text)
+        .font_size(12.5)
+        .fg_role(Role::TextMuted)
+        .max_lines(2)
+        .truncate(Truncate::Middle)
+        .width_match()
+        .padding_xy(0, 2)
+}
+
 fn resolved_adb_text(state: &AppState) -> String {
     crate::tools::resolve_adb(state)
         .map(|p| p.display().to_string())
@@ -474,44 +488,28 @@ fn build(state: &AppState) -> Element {
                 ))
                 .child(Element::setting_row(
                     t!("settings.resolved_path"),
-                    Element::row()
-                        .spacing(8)
-                        .cross(Align::Center)
-                        .child(
-                            Element::label(resolved)
-                                .font_size(12.5)
-                                .fg_role(Role::TextMuted)
-                                .max_lines(1)
-                                .truncate(Truncate::Middle)
-                                .width(300)
-                                .visible_when(move || resolved.with(|s| !s.is_empty())),
-                        )
-                        .child(
-                            Element::label(t!("settings.path_not_found"))
-                                .font_size(12.5)
-                                .fg_role(Role::TextMuted)
-                                .width(300)
-                                .visible_when(move || resolved.with(|s| s.is_empty())),
-                        )
-                        .child(
-                            Element::button(t!("settings.auto_detect"))
-                                .small()
-                                .neutral()
-                                .outline_soft()
-                                .on_click({
-                                    let st = st.clone();
-                                    move |_| {
-                                        let src = st.cfg(|c| {
-                                            crate::tools::auto_detect_source(
-                                                &c.adb_path,
-                                                &c.resolved_download_dir(),
-                                            )
-                                        });
-                                        adb_source.set(src.index());
-                                    }
-                                }),
-                        ),
-                )),
+                    Element::button(t!("settings.auto_detect"))
+                        .small()
+                        .neutral()
+                        .outline_soft()
+                        .on_click({
+                            let st = st.clone();
+                            move |_| {
+                                let src = st.cfg(|c| {
+                                    crate::tools::auto_detect_source(
+                                        &c.adb_path,
+                                        &c.resolved_download_dir(),
+                                    )
+                                });
+                                adb_source.set(src.index());
+                            }
+                        }),
+                ))
+                .child(path_line(resolved).visible_when(move || resolved.with(|s| !s.is_empty())))
+                .child(
+                    path_line(t!("settings.path_not_found"))
+                        .visible_when(move || resolved.with(|s| s.is_empty())),
+                ),
         ))
         .child(Element::card(
             t!("settings.download_platform_tools"),
@@ -527,14 +525,6 @@ fn build(state: &AppState) -> Element {
                     Element::row()
                         .spacing(8)
                         .cross(Align::Center)
-                        .child(
-                            Element::label(download_dir_text)
-                                .font_size(12.5)
-                                .fg_role(Role::TextMuted)
-                                .max_lines(1)
-                                .truncate(Truncate::Middle)
-                                .width(260),
-                        )
                         .child(
                             Element::button(t!("action.browse"))
                                 .small()
@@ -591,6 +581,7 @@ fn build(state: &AppState) -> Element {
                                 }),
                         ),
                 ))
+                .child(path_line(download_dir_text))
                 .child(
                     Element::row()
                         .width_match()

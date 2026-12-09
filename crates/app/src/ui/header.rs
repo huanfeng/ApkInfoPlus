@@ -291,13 +291,14 @@ fn sdk_tip(ui_lang: Signal<String>, key: &'static str, api: i64) -> windui::i18n
 }
 
 /// 右侧动作：纵向一列——安装（主操作）· 重命名 · 更多（重新解析 / 导出 / 路径 / 关闭都在菜单里）。
+/// 只给最小宽、不定死：俄语等长文案下按最长的按钮撑开整列，而不是把文字截掉。
 fn action_block(state: &AppState, doc: Rc<Doc>) -> Element {
     let st = state.clone();
     let installable = doc.current_info().is_some_and(|i| i.kind.is_installable());
     Element::col()
         .cross(Align::Stretch)
         .spacing(6)
-        .width(112)
+        .min_width(112)
         .child(
             Element::button(t!("action.install"))
                 .icon_content(icons::content("play", icons::ICON_WHITE))
