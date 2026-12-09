@@ -38,6 +38,7 @@ UI_LANGS = {
     "zh-HK": ("zh-rHK", "zh-HK"),
     "ja": ("ja", "ja"),
     "ko": ("ko", "ko"),
+    "ru": ("ru", "ru"),
 }
 PERM_PREFIX = "android.permission."
 
