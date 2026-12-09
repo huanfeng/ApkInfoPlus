@@ -11,7 +11,7 @@ A lightweight, cross-platform (Windows / macOS / Linux) viewer and installer for
 A Rust + [windui](https://github.com/huanfeng/wind-ui-rust) rewrite of the Flutter app [ApkInfoTool](https://github.com/huanfeng/ApkInfoTool):
 same features with enhancements, rebuilt to native desktop standards for size, startup speed and memory use.
 
-The interface follows the system language automatically — English unless a Chinese locale is detected — and can be switched anytime in Settings (six languages).
+The interface follows the system language automatically — English unless a Chinese locale is detected — and can be switched anytime in Settings (seven languages).
 
 | Overview (Chrome, light) | Library detection (YouTube, dark) |
 |---|---|
@@ -23,7 +23,7 @@ The interface follows the system language automatically — English unless a Chi
 - **Fast**: opening a 100–200 MB APK through parsing (including DEX scan and library identification) takes well under half a second
 - **See which SDKs are used**: identifies native libraries, the four component types and third-party SDKs in DEX packages (push, analytics, ads, hot-fix, Jetpack, …) based on [LibChecker-Rules](https://github.com/LibChecker/LibChecker-Rules), and also shows Kotlin / Jetpack Compose / packer detection
 - **Installs for real**: multiple devices, split APKs and OBB pushed together, failure reasons given directly; one-click platform-tools download from Settings when adb is missing
-- **Native desktop experience**: multi-file sidebar, nearly every field selectable and copyable, full keyboard shortcuts, single instance, light / dark theme, 6 UI languages with instant switching
+- **Native desktop experience**: multi-file sidebar, nearly every field selectable and copyable, full keyboard shortcuts, single instance, light / dark theme, 7 UI languages with instant switching
 
 ## Features
 
@@ -61,7 +61,7 @@ The interface follows the system language automatically — English unless a Chi
 - Multiple files open at once via drag-and-drop / command line / arguments passed to a second launch; searchable sidebar, close one or all, each file remembers its active tab
 - File renaming (preset templates, including "name + version + ABI"; invalid characters and name clashes rejected), copy path, show in file manager
 - File associations can be registered from Settings on Windows / Linux; on macOS document types are declared by the .app
-- UI languages: 简体中文 / 繁體中文（台灣、香港）/ English / 日本語 / 한국어, instant switching
+- UI languages: 简体中文 / 繁體中文（台灣、香港）/ English / 日本語 / 한국어 / Русский, instant switching
 
 ## Installation
 

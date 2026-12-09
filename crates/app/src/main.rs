@@ -72,7 +72,8 @@ fn main() {
         .embed(include_str!("../i18n/zh-TW.toml"))
         .embed(include_str!("../i18n/zh-HK.toml"))
         .embed(include_str!("../i18n/ja.toml"))
-        .embed(include_str!("../i18n/ko.toml"));
+        .embed(include_str!("../i18n/ko.toml"))
+        .embed(include_str!("../i18n/ru.toml"));
     let locales = android_text::embed_layers(locales)
         .fallback("en")
         .initial(if cfg.language == "auto" {

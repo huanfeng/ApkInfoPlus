@@ -2,13 +2,14 @@
 
 #[cfg(test)]
 mod tests {
-    const FILES: [&str; 6] = [
+    const FILES: [&str; 7] = [
         include_str!("../i18n/zh-CN.toml"),
         include_str!("../i18n/en.toml"),
         include_str!("../i18n/zh-TW.toml"),
         include_str!("../i18n/zh-HK.toml"),
         include_str!("../i18n/ja.toml"),
         include_str!("../i18n/ko.toml"),
+        include_str!("../i18n/ru.toml"),
     ];
 
     #[test]

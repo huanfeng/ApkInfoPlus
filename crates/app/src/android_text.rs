@@ -8,23 +8,25 @@ use windui::i18n::{LocalesBuilder, Message};
 use windui::prelude::Signal;
 
 /// 附加层：与主译文同语言 id，按 key 合并。
-pub const LAYERS: [&str; 6] = [
+pub const LAYERS: [&str; 7] = [
     include_str!("../i18n/android/zh-CN.toml"),
     include_str!("../i18n/android/en.toml"),
     include_str!("../i18n/android/zh-TW.toml"),
     include_str!("../i18n/android/zh-HK.toml"),
     include_str!("../i18n/android/ja.toml"),
     include_str!("../i18n/android/ko.toml"),
+    include_str!("../i18n/android/ru.toml"),
 ];
 
 /// 硬件 / 软件特性说明（手工维护的对照表）。
-pub const FEATURE_LAYERS: [&str; 6] = [
+pub const FEATURE_LAYERS: [&str; 7] = [
     include_str!("../i18n/features/zh-CN.toml"),
     include_str!("../i18n/features/en.toml"),
     include_str!("../i18n/features/zh-TW.toml"),
     include_str!("../i18n/features/zh-HK.toml"),
     include_str!("../i18n/features/ja.toml"),
     include_str!("../i18n/features/ko.toml"),
+    include_str!("../i18n/features/ru.toml"),
 ];
 
 pub fn embed_layers(mut b: LocalesBuilder) -> LocalesBuilder {
