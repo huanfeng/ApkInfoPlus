@@ -341,8 +341,16 @@ pub fn refresh_devices(state: &AppState, _ctx: &mut EventCtx) {
 }
 
 /// 等 `delay` 之后再取设备列表，期间设备卡片显示「正在获取设备列表…」。
+///
+/// 两种情况不刷新，入口都在这里挡（刷新按钮的禁用挡不住无线调试结果触发的刷新）：
+/// - 安装中：安装线程按设备行回报进度，中途换掉行会丢掉进度；
+/// - 已有一次在途：两次结果先后到达、中间子窗没有出帧时，第二次换新会回收子窗上
+///   仍挂着的那代行信号（见 [`RowScope`]）。在途那次的结果本就是更新的列表。
 pub fn refresh_devices_after(state: &AppState, delay: std::time::Duration) {
     let ins = &state.install;
+    if ins.installing.get() || ins.loading_devices.get() {
+        return;
+    }
     let Some(adb) = crate::tools::resolve_adb(state) else {
         ins.no_adb.set(true);
         ins.device_error.set(String::new());

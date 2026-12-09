@@ -322,13 +322,20 @@ pub fn pair_args(addr: &str, code: &str) -> Vec<String> {
     vec!["pair".into(), addr.into(), code.into()]
 }
 
-/// 输出里第一行非空文本，没有时用退出状态兜底。
-fn first_line(out: &Output) -> String {
+/// 输出的全部非空行（stdout 在前）。adb 首次自启服务时会插入 `* daemon …` 提示行，
+/// 有的版本打在 stdout，排在真正的结果之前。
+fn output_lines(out: &Output) -> impl Iterator<Item = &str> {
     [&out.stdout, &out.stderr]
         .into_iter()
         .flat_map(|t| t.lines())
         .map(str::trim)
-        .find(|l| !l.is_empty())
+        .filter(|l| !l.is_empty())
+}
+
+/// 报错时给用户看的那一行：跳过 `* daemon …` 提示，没有输出时用退出状态兜底。
+fn message_line(out: &Output) -> String {
+    output_lines(out)
+        .find(|l| !l.starts_with('*'))
         .map(str::to_string)
         .unwrap_or_else(|| "adb exit code != 0".into())
 }
@@ -336,27 +343,20 @@ fn first_line(out: &Output) -> String {
 /// `adb connect` 连接失败时退出码常常仍是 0，只能看输出：
 /// 成功是 `connected to …` / `already connected to …`。
 pub fn connect_result(out: &Output) -> Result<String, String> {
-    let line = first_line(out);
-    let ok = out.success
-        && (line.starts_with("connected to") || line.starts_with("already connected to"));
-    if ok {
-        Ok(line)
-    } else {
-        Err(line)
+    let connected = output_lines(out)
+        .find(|l| l.starts_with("connected to") || l.starts_with("already connected to"));
+    match connected {
+        Some(l) if out.success => Ok(l.to_string()),
+        _ => Err(message_line(out)),
     }
 }
 
 /// `adb pair` 成功输出 `Successfully paired to …`，失败是 `Failed: …`。
 pub fn pair_result(out: &Output) -> Result<String, String> {
-    let line = first_line(out);
-    let paired = [&out.stdout, &out.stderr]
-        .into_iter()
-        .flat_map(|t| t.lines())
-        .map(str::trim)
-        .find(|l| l.starts_with("Successfully paired"));
+    let paired = output_lines(out).find(|l| l.starts_with("Successfully paired"));
     match paired {
         Some(l) if out.success => Ok(l.to_string()),
-        _ => Err(line),
+        _ => Err(message_line(out)),
     }
 }
 
@@ -419,6 +419,26 @@ mod tests {
             Err("failed to connect to '192.168.1.5:5555': Connection refused".into())
         );
         assert!(connect_result(&out(false, "")).is_err());
+    }
+
+    #[test]
+    fn daemon_startup_lines_do_not_hide_the_result() {
+        let daemon =
+            "* daemon not running; starting now at tcp:5037\n* daemon started successfully\n";
+        assert_eq!(
+            connect_result(&out(
+                true,
+                &format!("{daemon}connected to 192.168.1.5:5555\n")
+            )),
+            Ok("connected to 192.168.1.5:5555".into())
+        );
+        assert_eq!(
+            connect_result(&out(
+                true,
+                &format!("{daemon}failed to connect to '192.168.1.5:5555': Connection refused\n")
+            )),
+            Err("failed to connect to '192.168.1.5:5555': Connection refused".into())
+        );
     }
 
     #[test]

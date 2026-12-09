@@ -158,7 +158,7 @@ impl Storage {
         let Some(exe_dir) = exe.parent() else {
             return Storage::Standard;
         };
-        if exe_dir.join(PORTABLE_MARKER).exists() || exe_dir.join("config.toml").is_file() {
+        if exe_dir.join(PORTABLE_MARKER).is_file() || exe_dir.join("config.toml").is_file() {
             return Storage::Portable(exe_dir.to_path_buf());
         }
         Storage::Standard
@@ -336,6 +336,16 @@ mod tests {
         assert_eq!(s, Storage::Portable(t.0.clone()));
         assert_eq!(s.config_dir(), t.0);
         assert_eq!(s.data_dir(), t.0.join("data"));
+    }
+
+    #[test]
+    fn portable_directory_is_not_a_marker() {
+        let t = TempDir::new("markerdir");
+        fs::create_dir_all(t.0.join(PORTABLE_MARKER)).unwrap();
+        assert_eq!(
+            Storage::detect(&t.0.join("apkinfoplus.exe")),
+            Storage::Standard
+        );
     }
 
     #[test]
