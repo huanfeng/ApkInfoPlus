@@ -677,7 +677,60 @@ pub fn more_menu_items(state: &AppState, doc: &Rc<Doc>) -> Vec<MenuItem> {
     items
 }
 
+/// 「最近打开」里文件名的最大显示宽度（列，中日韩字符算两列）。菜单按内容定宽，
+/// 不限的话一个超长文件名会把整张菜单撑得很宽。
+const RECENT_NAME_COLS: usize = 48;
+
+/// 文本的大致显示宽度：东亚宽字符算两列，其余算一列。
+fn display_cols(s: &str) -> usize {
+    s.chars().map(char_cols).sum()
+}
+
+fn char_cols(c: char) -> usize {
+    let wide = matches!(c as u32,
+        0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1FAFF
+        | 0x20000..=0x3FFFD);
+    if wide {
+        2
+    } else {
+        1
+    }
+}
+
+/// 超过 `max` 列时保留开头与结尾（结尾约占三分之一，扩展名与来源标记通常在那里），
+/// 中间换成「…」。
+fn shorten_middle(name: &str, max: usize) -> String {
+    if display_cols(name) <= max {
+        return name.to_string();
+    }
+    let budget = max.saturating_sub(1);
+    let tail_budget = budget / 3;
+    let mut tail: Vec<char> = Vec::new();
+    let mut used = 0;
+    for c in name.chars().rev() {
+        if used + char_cols(c) > tail_budget {
+            break;
+        }
+        used += char_cols(c);
+        tail.push(c);
+    }
+    tail.reverse();
+    let head_budget = budget - used;
+    let mut head = String::new();
+    let mut used = 0;
+    for c in name.chars() {
+        if used + char_cols(c) > head_budget {
+            break;
+        }
+        used += char_cols(c);
+        head.push(c);
+    }
+    format!("{head}…{}", tail.into_iter().collect::<String>())
+}
+
 /// 侧栏「最近打开」菜单：按时间倒序列出，已不存在的置灰；末尾可清空。
+/// 超长文件名中间省略（见 [`shorten_middle`]）。
 pub fn recent_menu_items(state: &AppState) -> Vec<MenuItem> {
     let recent = state.cfg(|c| c.recent_files.clone());
     let mut items = Vec::new();
@@ -694,7 +747,7 @@ pub fn recent_menu_items(state: &AppState) -> Vec<MenuItem> {
         let st = state.clone();
         items.push(
             MenuItem::run(
-                name,
+                shorten_middle(&name, RECENT_NAME_COLS),
                 move |ctx| {
                     open_paths(&st, ctx, vec![path.clone()]);
                 },
@@ -953,6 +1006,31 @@ pub fn handle_msg(state: &AppState, ctx: &mut EventCtx, msg: Msg) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_names_are_kept() {
+        assert_eq!(shorten_middle("Opera.apkm", 20), "Opera.apkm");
+        assert_eq!(shorten_middle(&"a".repeat(20), 20), "a".repeat(20));
+    }
+
+    #[test]
+    fn long_names_keep_head_and_extension() {
+        let name =
+            "com.opera.browser_103.3.5234.91185-1910312306_2dpi_25lang_19feat_apkmirror.com.apkm";
+        let short = shorten_middle(name, RECENT_NAME_COLS);
+        assert!(display_cols(&short) <= RECENT_NAME_COLS, "{short}");
+        assert!(short.starts_with("com.opera.browser_"), "{short}");
+        assert!(short.ends_with(".com.apkm"), "{short}");
+        assert!(short.contains('…'), "{short}");
+    }
+
+    #[test]
+    fn wide_chars_count_double() {
+        let name = format!("{}.apk", "时间管理".repeat(10));
+        let short = shorten_middle(&name, 20);
+        assert!(display_cols(&short) <= 20, "{short}");
+        assert!(short.ends_with(".apk"), "{short}");
+    }
 
     #[test]
     fn supported_extensions() {
