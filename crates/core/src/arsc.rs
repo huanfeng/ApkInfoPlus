@@ -429,6 +429,25 @@ pub fn density_qualifier(density: u32) -> String {
     }
 }
 
+/// [`density_qualifier`] 的逆：`xxhdpi` → 480、`400dpi` → 400。
+/// `anydpi` / `nodpi` 不是具体密度，与不认识的写法一样返回 `None`。
+pub fn density_from_qualifier(q: &str) -> Option<u32> {
+    match q {
+        "ldpi" => Some(120),
+        "mdpi" => Some(160),
+        "tvdpi" => Some(213),
+        "hdpi" => Some(240),
+        "xhdpi" => Some(320),
+        "xxhdpi" => Some(480),
+        "xxxhdpi" => Some(640),
+        _ => q
+            .strip_suffix("dpi")?
+            .parse()
+            .ok()
+            .filter(|d| (1..0xFFFE).contains(d)),
+    }
+}
+
 fn ascii_non_nul(bytes: &[u8]) -> String {
     bytes
         .iter()
@@ -670,7 +689,7 @@ impl ResourceTable {
         out
     }
 
-    /// 全部有效 density（排除 0=默认 与 >=0xFFFE 的 any/none 哨兵值），按首次出现顺序去重。
+    /// 全部有效 density（排除 0=默认 与 >=0xFFFE 的 any/none 哨兵值），去重后升序。
     pub fn densities(&self) -> Vec<u32> {
         let mut out = Vec::new();
         for cfg in self.all_configs() {
@@ -679,6 +698,7 @@ impl ResourceTable {
                 out.push(d);
             }
         }
+        out.sort_unstable();
         out
     }
 
@@ -1140,6 +1160,12 @@ mod tests {
         c[0..4].copy_from_slice(&16u32.to_le_bytes());
         assert_eq!(read_config(&c).qualifier(), "");
         assert_eq!(density_qualifier(400), "400dpi");
+        for d in [120, 160, 213, 240, 320, 400, 480, 640] {
+            assert_eq!(density_from_qualifier(&density_qualifier(d)), Some(d));
+        }
+        for q in ["anydpi", "nodpi", "dpi", "0dpi", "en"] {
+            assert_eq!(density_from_qualifier(q), None, "{q}");
+        }
     }
 
     #[test]

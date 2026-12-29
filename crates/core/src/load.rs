@@ -196,14 +196,7 @@ fn finish(
                 archive::apply_manifest(&mut meta, m);
             }
             let split_names: Vec<String> = c.apks.iter().map(|(n, _)| n.clone()).collect();
-            let (locales, abis) = archive::infer_from_splits(&split_names);
-            let locales_placeholder = meta.locales.iter().all(|l| l == "--_--" || l == "--");
-            if (meta.locales.is_empty() || locales_placeholder) && !locales.is_empty() {
-                meta.locales = locales;
-            }
-            if meta.native_codes.is_empty() && !abis.is_empty() {
-                meta.native_codes = abis;
-            }
+            archive::merge_split_hints(&mut meta, archive::infer_from_splits(&split_names));
             info = ApkInfo::new(path.to_path_buf(), size, kind, meta);
             info.archive_app_name = c.manifest.as_ref().and_then(|m| m.name.clone());
             info.split_configs = c

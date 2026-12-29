@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::arsc::ResourceTable;
+use crate::arsc::{density_from_qualifier, ResourceTable};
 use crate::info::{
     is_abi_token, is_base_split, is_language_token, native_libs_from_entries, split_stem,
     ArchiveKind, NativeLib, ObbEntry, SplitEntry, SplitType,
@@ -126,10 +126,25 @@ pub fn find_base_apk(apks: &[String]) -> Option<String> {
         .cloned()
 }
 
-/// 从分包名推断 locale 与 ABI（aapt 对 split 包解析不到这些）。
-pub fn infer_from_splits(splits: &[String]) -> (Vec<String>, Vec<String>) {
-    let mut locales = Vec::new();
-    let mut abis = Vec::new();
+/// 从配置分包名看出的内容。Play 式分包把语言、ABI、密度各自的资源拆出去，
+/// base APK 里可能完全没有痕迹。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SplitHints {
+    /// 写法与资源表一致：`en`、`pt-BR`。
+    pub locales: Vec<String>,
+    /// 官方 ABI 名：`arm64-v8a`、`x86_64`。
+    pub abis: Vec<String>,
+    pub densities: Vec<u32>,
+}
+
+/// 从分包名推断 locale、ABI 与屏幕密度。
+pub fn infer_from_splits(splits: &[String]) -> SplitHints {
+    fn add<T: PartialEq>(list: &mut Vec<T>, v: T) {
+        if !list.contains(&v) {
+            list.push(v);
+        }
+    }
+    let mut out = SplitHints::default();
     for s in splits {
         let stem = split_stem(s).to_lowercase();
         let Some(suffix) = stem
@@ -139,17 +154,72 @@ pub fn infer_from_splits(splits: &[String]) -> (Vec<String>, Vec<String>) {
             continue;
         };
         if is_abi_token(suffix) {
-            let abi = suffix.replace('_', "-");
-            if !abis.contains(&abi) {
-                abis.push(abi);
-            }
+            add(&mut out.abis, abi_name(suffix));
         } else if suffix.ends_with("dpi") {
-            continue;
-        } else if is_language_token(suffix) && !locales.contains(&suffix.to_string()) {
-            locales.push(suffix.to_string());
+            if let Some(d) = density_from_qualifier(suffix) {
+                add(&mut out.densities, d);
+            }
+        } else if is_language_token(suffix) {
+            add(&mut out.locales, locale_name(suffix));
         }
     }
-    (locales, abis)
+    out
+}
+
+/// 分包名里 ABI 的 `-` 写成了 `_`；`x86_64` 本来就是下划线。
+fn abi_name(token: &str) -> String {
+    match token {
+        "x86_64" => token.into(),
+        _ => token.replace('_', "-"),
+    }
+}
+
+/// `pt-rbr` / `pt_br` → `pt-BR`。
+fn locale_name(token: &str) -> String {
+    match token.split_once(['-', '_']) {
+        Some((lang, region)) => {
+            let region = match region.strip_prefix('r') {
+                Some(r) if r.len() == 2 => r,
+                _ => region,
+            };
+            format!("{lang}-{}", region.to_ascii_uppercase())
+        }
+        None => token.into(),
+    }
+}
+
+/// 把分包名看出的语言 / ABI / 密度并进 base APK 的元信息。
+pub fn merge_split_hints(meta: &mut ApkMeta, hints: SplitHints) {
+    // base 只有「默认」占位时，有分包语言就换掉它
+    if !hints.locales.is_empty() && meta.locales.iter().all(|l| l == "--_--" || l == "--") {
+        meta.locales.clear();
+    }
+    // 语言分包按语言拆（`pt` 里装着 pt-BR 与 pt-PT）：该语言已有条目时不再加笼统的一条
+    let known: Vec<String> = meta.locales.iter().map(|l| language_of(l)).collect();
+    for l in hints.locales {
+        if !known.contains(&language_of(&l)) {
+            meta.locales.push(l);
+        }
+    }
+    for a in hints.abis {
+        if !meta.native_codes.contains(&a) {
+            meta.native_codes.push(a);
+        }
+    }
+    meta.densities.extend(hints.densities);
+    meta.densities.sort_unstable();
+    meta.densities.dedup();
+}
+
+/// locale 的语言部分；旧代码（`iw` / `in` / `ji`）折算成新代码，资源表与分包名可能各用一种。
+fn language_of(locale: &str) -> String {
+    let lang = locale.split(['-', '_']).next().unwrap_or(locale);
+    match lang.to_ascii_lowercase().as_str() {
+        "iw" => "he".into(),
+        "in" => "id".into(),
+        "ji" => "yi".into(),
+        l => l.into(),
+    }
 }
 
 /// 打开归档包后得到的原料。
@@ -433,9 +503,46 @@ mod tests {
             "config.en.apk".to_string(),
             "config.zh.apk".to_string(),
             "config.pt-rbr.apk".to_string(),
+            "config.x86_64.apk".to_string(),
+            "config.nodpi.apk".to_string(),
         ];
-        let (locales, abis) = infer_from_splits(&splits);
-        assert_eq!(locales, vec!["en", "zh", "pt-rbr"]);
-        assert_eq!(abis, vec!["arm64-v8a"]);
+        let h = infer_from_splits(&splits);
+        assert_eq!(h.locales, vec!["en", "zh", "pt-BR"]);
+        assert_eq!(h.abis, vec!["arm64-v8a", "x86_64"]);
+        assert_eq!(h.densities, vec![480]);
+    }
+
+    /// issue #15：base 里有 5 种密度，ldpi 只在分包里。
+    #[test]
+    fn split_hints_are_merged_into_base_meta() {
+        let mut meta = ApkMeta {
+            densities: vec![160, 240, 320, 480, 640],
+            locales: vec!["pt-BR".into(), "iw".into()],
+            native_codes: vec!["x86_64".into()],
+            ..Default::default()
+        };
+        let splits = [
+            "ldpi",
+            "mdpi",
+            "hdpi",
+            "xxxhdpi",
+            "pt",
+            "he",
+            "ru",
+            "x86_64",
+            "arm64_v8a",
+        ]
+        .map(|s| format!("config.{s}.apk"));
+        merge_split_hints(&mut meta, infer_from_splits(&splits));
+        assert_eq!(meta.densities, vec![120, 160, 240, 320, 480, 640]);
+        assert_eq!(meta.locales, vec!["pt-BR", "iw", "ru"]);
+        assert_eq!(meta.native_codes, vec!["x86_64", "arm64-v8a"]);
+
+        let mut meta = ApkMeta {
+            locales: vec!["--_--".into()],
+            ..Default::default()
+        };
+        merge_split_hints(&mut meta, infer_from_splits(&["config.en.apk".into()]));
+        assert_eq!(meta.locales, vec!["en"]);
     }
 }
