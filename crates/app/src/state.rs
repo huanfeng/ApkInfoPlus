@@ -5,6 +5,7 @@
 //! 所有信号写入都在 UI 线程的 `on_message` 里完成。
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -20,6 +21,7 @@ use windui::prelude::*;
 use windui::signal::SignalScope;
 
 use crate::config::Config;
+use crate::ui::doc_window::{self, DocWindow};
 
 /// 后台线程 → UI 线程的消息。每条都带 `gen`（该文档本次解析的代次），
 /// 按代次找回文档；文档已关闭或已重新解析时迟到的结果直接丢弃，否则会串台。
@@ -58,6 +60,8 @@ pub enum Msg {
     RulesUpdate(Result<(u32, bool), String>),
     /// 窗口级快捷键（`App::on_shortcut` 拿不到 ctx，转成消息执行）。
     Shortcut(crate::Shortcut),
+    /// 独立窗口里按的快捷键：作用于那个窗口的文档（按文档 id），而不是主窗口的当前文档。
+    DocShortcut(u64, crate::Shortcut),
     /// 资源标签页的后台结果（索引、预览、导出），见 [`crate::ui::resources`]。
     Res(crate::ui::resources::ResMsg),
 }
@@ -243,6 +247,10 @@ pub struct AppState {
     pub active_id: Rc<Cell<u64>>,
     /// 已关闭、等界面重建完再回收信号的文档。
     graveyard: Rc<RefCell<Vec<Rc<Doc>>>>,
+    /// 文档 id → 独立窗口，见 [`crate::ui::doc_window`]。
+    pub doc_windows: Rc<RefCell<HashMap<u64, DocWindow>>>,
+    /// 这份状态属于某个文档的独立窗口（见 [`AppState::for_doc_window`]），不是主窗口。
+    pub in_doc_window: bool,
     /// 解析代次计数器，见 [`Msg`]。
     pub generation: Rc<Cell<u64>>,
 
@@ -313,6 +321,8 @@ impl AppState {
             entries: signal(Vec::new()),
             active_id: Rc::new(Cell::new(0)),
             graveyard: Rc::new(RefCell::new(Vec::new())),
+            doc_windows: Default::default(),
+            in_doc_window: false,
             generation: Rc::new(Cell::new(0)),
             show_rename: signal(false),
             window_title: signal(String::from(APP_TITLE)),
@@ -329,6 +339,23 @@ impl AppState {
             theme,
             ui_lang: signal(locale.language()),
             locale,
+        }
+    }
+
+    /// 独立窗口用的状态：文档、配置等全部与主窗口共享，只有挂在窗口根部的对话框各用各的，
+    /// 否则在一个窗口点「重命名」，每个窗口都会弹出来。
+    pub fn for_doc_window(&self) -> Self {
+        let mut res_export = crate::ui::resources::ExportDialogState::new();
+        // 导出结束的消息只认应用级这一个标志
+        res_export.running = self.res_export.running;
+        Self {
+            in_doc_window: true,
+            show_rename: signal(false),
+            rename: crate::ui::rename::RenameState::new(),
+            lib_detail: crate::ui::libs::DetailState::new(),
+            locales_dialog: crate::ui::locales::LocalesState::new(),
+            res_export,
+            ..self.clone()
         }
     }
 
@@ -400,16 +427,28 @@ impl AppState {
         } else {
             self.refresh_entries();
         }
+        // 先清空独立窗口的内容再关窗：信号回收前那边不能还有节点引用着它们
+        if let Some(w) = self.doc_windows.borrow().get(&id) {
+            w.doc.set(Vec::new());
+            w.close();
+        }
         doc.release();
         self.graveyard.borrow_mut().push(doc);
     }
 
     /// 回收此前关闭的文档的信号。调用时机是用户的下一次增删操作，距上次关闭至少隔了
-    /// 一帧，引用旧信号的界面节点早已随 `host_signal` 重建被拆掉。
+    /// 一帧，引用旧信号的界面节点早已随 `host_signal` 重建被拆掉。独立窗口还没关掉的除外：
+    /// 它可能最小化着、很久不出帧，留到下一次再看。
     fn reap(&self) {
-        for d in self.graveyard.borrow_mut().drain(..) {
+        let mut windows = self.doc_windows.borrow_mut();
+        self.graveyard.borrow_mut().retain(|d| {
+            if windows.get(&d.id).is_some_and(|w| w.is_open(d.id)) {
+                return true;
+            }
+            windows.remove(&d.id);
             d.dispose();
-        }
+            false
+        });
     }
 
     /// 重算侧栏模型与窗口标题。文档的标题 / 副标题变了（解析完成、改名）也要调一次。
@@ -425,16 +464,25 @@ impl AppState {
         });
         self.entries.set(entries);
         let title = match self.active_doc() {
-            Some(d) => format!("{} - {}", d.file_name(), APP_TITLE),
+            Some(d) => doc_window::title_of(&d),
             None => APP_TITLE.to_string(),
         };
         self.window_title.set(title);
+        for w in self.doc_windows.borrow().values() {
+            if let Some(d) = w.doc.with(|v| v.first().cloned()) {
+                w.title.set(doc_window::title_of(&d));
+            }
+        }
     }
 
-    /// 当前文档的路径等「非信号派生」的展示要刷新时（改名后），重新发布一次 `active`。
+    /// 当前文档的路径等「非信号派生」的展示要刷新时（改名后），重新发布一次 `active`，
+    /// 独立窗口一并重建。
     pub fn touch_active(&self) {
         let v = self.active.get();
         self.active.set(v);
+        for w in self.doc_windows.borrow().values() {
+            w.doc.set(w.doc.get());
+        }
         self.refresh_entries();
     }
 

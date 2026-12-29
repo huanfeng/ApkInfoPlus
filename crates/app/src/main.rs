@@ -18,7 +18,7 @@ mod ui;
 
 use std::path::PathBuf;
 
-use windui::event::Key;
+use windui::event::{Key, KeyEvent};
 use windui::prelude::*;
 
 use crate::config::Config;
@@ -149,41 +149,11 @@ fn main() {
             if !ev.pressed {
                 return false;
             }
-            let ctrl = ev.ctrl || ev.meta;
+            if let Some(s) = Shortcut::from_key(&ev) {
+                let _ = tx.send(Msg::Shortcut(s));
+                return true;
+            }
             match ev.key {
-                Key::Other(0x4F) if ctrl => {
-                    let _ = tx.send(Msg::Shortcut(Shortcut::Open));
-                    true
-                }
-                Key::Other(0x57) if ctrl => {
-                    let _ = tx.send(Msg::Shortcut(Shortcut::CloseFile));
-                    true
-                }
-                Key::Other(0x49) if ctrl => {
-                    let _ = tx.send(Msg::Shortcut(Shortcut::Install));
-                    true
-                }
-                Key::Other(0xBC) if ctrl => {
-                    let _ = tx.send(Msg::Shortcut(Shortcut::Settings));
-                    true
-                }
-                Key::F(5) => {
-                    let _ = tx.send(Msg::Shortcut(Shortcut::Reparse));
-                    true
-                }
-                Key::F(2) => {
-                    let _ = tx.send(Msg::Shortcut(Shortcut::Rename));
-                    true
-                }
-                Key::Tab if ctrl => {
-                    let s = if ev.shift {
-                        Shortcut::PrevDoc
-                    } else {
-                        Shortcut::NextDoc
-                    };
-                    let _ = tx.send(Msg::Shortcut(s));
-                    true
-                }
                 Key::Escape => {
                     // 有对话框时先关对话框；否则交给默认行为（关窗，安装中由 on_close_request 拦）。
                     if st.show_rename.get() {
@@ -213,6 +183,10 @@ fn main() {
             let res_ratio = st.res_split_ratio.get();
             if (st.cfg(|c| c.res_split_ratio) - res_ratio).abs() > 0.001 {
                 st.update_config(|c| c.res_split_ratio = res_ratio);
+            }
+            // 文件都由主窗口管，它关了独立窗口也没法再用，一起关
+            for w in st.doc_windows.borrow().values() {
+                w.close();
             }
             true
         });
@@ -271,4 +245,22 @@ pub enum Shortcut {
     Settings,
     NextDoc,
     PrevDoc,
+}
+
+impl Shortcut {
+    /// 按键 → 意图，主窗口与文档的独立窗口共用。
+    pub fn from_key(ev: &KeyEvent) -> Option<Self> {
+        let ctrl = ev.ctrl || ev.meta;
+        Some(match ev.key {
+            Key::Other(0x4F) if ctrl => Self::Open,
+            Key::Other(0x57) if ctrl => Self::CloseFile,
+            Key::Other(0x49) if ctrl => Self::Install,
+            Key::Other(0xBC) if ctrl => Self::Settings,
+            Key::F(5) => Self::Reparse,
+            Key::F(2) => Self::Rename,
+            Key::Tab if ctrl && ev.shift => Self::PrevDoc,
+            Key::Tab if ctrl => Self::NextDoc,
+            _ => return None,
+        })
+    }
 }

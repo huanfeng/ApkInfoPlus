@@ -18,7 +18,7 @@ use apkinfo_core::installer::{InstallEvent, InstallPhase, InstallRequest};
 use windui::core::EventCtx;
 use windui::prelude::*;
 
-use crate::state::{AppState, Msg};
+use crate::state::{AppState, Doc, Msg};
 use crate::theme::{CARD_BLUE, CARD_ORANGE, CARD_PURPLE};
 
 /// 一台设备在对话框里的一行。
@@ -213,9 +213,9 @@ impl InstallState {
     }
 }
 
-/// 打开安装窗口：列出已解析的安装包（默认只选中当前文档）、刷新设备。
+/// 打开安装窗口：列出已解析的安装包（默认只选中 `doc`）、刷新设备。
 /// 窗口已开着时只把它拉到前台（`single` 去重）。
-pub fn open(state: &AppState, ctx: &mut EventCtx) {
+pub fn open(state: &AppState, ctx: &mut EventCtx, doc: Option<Rc<Doc>>) {
     let ins = &state.install;
     // 安装进行中只把窗口重新拉到前台，不能重置设备状态与日志。
     // 放在当前文档检查之前：切到 AAB、解析中或已全部关闭的标签页时也要能拉回。
@@ -223,7 +223,7 @@ pub fn open(state: &AppState, ctx: &mut EventCtx) {
         ctx.open_window(window(state));
         return;
     }
-    let Some(active) = state.active_doc().filter(|doc| {
+    let Some(active) = doc.filter(|doc| {
         doc.current_info()
             .is_some_and(|info| info.kind.is_installable())
     }) else {

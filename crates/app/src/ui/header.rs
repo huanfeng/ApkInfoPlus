@@ -306,7 +306,8 @@ fn action_block(state: &AppState, doc: Rc<Doc>) -> Element {
                 .visible_when(move || installable)
                 .on_click({
                     let st = st.clone();
-                    move |ctx| actions::open_install(&st, ctx)
+                    let d = doc.clone();
+                    move |ctx| actions::open_install(&st, ctx, Some(d.clone()))
                 }),
         )
         .child(
@@ -317,7 +318,8 @@ fn action_block(state: &AppState, doc: Rc<Doc>) -> Element {
                 .tooltip(t!("action.rename_tooltip"))
                 .on_click({
                     let st = st.clone();
-                    move |ctx| actions::open_rename(&st, ctx)
+                    let d = doc.clone();
+                    move |ctx| actions::open_rename(&st, ctx, &d)
                 }),
         )
         .child(

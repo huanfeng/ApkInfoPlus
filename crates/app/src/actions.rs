@@ -586,7 +586,7 @@ pub fn show_label_menu(doc: &Rc<Doc>, ctx: &mut EventCtx) {
 // 概览头「更多」菜单 / 主题切换
 // ---------------------------------------------------------------------------
 
-/// 概览头右侧「更多」：导出图标三项、复制路径、在文件夹中显示、关闭文件。
+/// 概览头右侧「更多」：导出图标三项、复制路径、在文件夹中显示、在新窗口中打开、关闭文件。
 pub fn more_menu_items(state: &AppState, doc: &Rc<Doc>) -> Vec<MenuItem> {
     let mut items = Vec::new();
     {
@@ -665,15 +665,10 @@ pub fn more_menu_items(state: &AppState, doc: &Rc<Doc>) -> Vec<MenuItem> {
         ));
     }
     items.push(MenuItem::separator());
-    {
-        let st = state.clone();
-        let d = doc.clone();
-        items.push(MenuItem::run(
-            tr!("action.close_file"),
-            move |ctx| close_doc(&st, ctx, &d),
-            false,
-        ));
+    if !state.in_doc_window {
+        items.push(new_window_item(state, doc));
     }
+    items.push(close_item(state, doc));
     items
 }
 
@@ -772,19 +767,49 @@ pub fn recent_menu_items(state: &AppState) -> Vec<MenuItem> {
 // 对话框 / 子窗口
 // ---------------------------------------------------------------------------
 
-pub fn open_install(state: &AppState, ctx: &mut EventCtx) {
-    // 当前文档是否可安装由 `install::open` 判断：安装进行中时无论当前文档如何都要能拉回窗口。
-    crate::ui::install::open(state, ctx);
+pub fn open_install(state: &AppState, ctx: &mut EventCtx, doc: Option<Rc<Doc>>) {
+    // 文档是否可安装由 `install::open` 判断：安装进行中时无论文档如何都要能拉回窗口。
+    crate::ui::install::open(state, ctx, doc);
 }
 
-pub fn open_rename(state: &AppState, ctx: &mut EventCtx) {
-    let Some(doc) = state.active_doc() else {
-        return;
-    };
-    if doc.current_info().is_none() || blocked_by_install(state, ctx, &doc) {
+pub fn open_rename(state: &AppState, ctx: &mut EventCtx, doc: &Rc<Doc>) {
+    if blocked_by_install(state, ctx, doc) || !can_rename(state, doc) {
         return;
     }
-    crate::ui::rename::open(state, &doc);
+    crate::ui::rename::open(state, doc);
+}
+
+/// 已解析完且没在安装中。
+pub fn can_rename(state: &AppState, doc: &Doc) -> bool {
+    let installing = state.install.installing.get() && state.install.is_installing_doc(doc.id);
+    doc.current_info().is_some() && !installing
+}
+
+/// 侧栏文件行的右键菜单。
+pub fn doc_menu_items(state: &AppState, doc: &Rc<Doc>) -> Vec<MenuItem> {
+    vec![
+        new_window_item(state, doc),
+        MenuItem::separator(),
+        close_item(state, doc),
+    ]
+}
+
+fn new_window_item(state: &AppState, doc: &Rc<Doc>) -> MenuItem {
+    let (st, d) = (state.clone(), doc.clone());
+    MenuItem::run(
+        tr!("action.open_in_new_window"),
+        move |ctx| crate::ui::doc_window::open(&st, ctx, &d),
+        false,
+    )
+}
+
+fn close_item(state: &AppState, doc: &Rc<Doc>) -> MenuItem {
+    let (st, d) = (state.clone(), doc.clone());
+    MenuItem::run(
+        tr!("action.close_file"),
+        move |ctx| close_doc(&st, ctx, &d),
+        false,
+    )
 }
 
 pub fn open_settings(state: &AppState, ctx: &mut EventCtx) {
@@ -993,13 +1018,28 @@ pub fn handle_msg(state: &AppState, ctx: &mut EventCtx, msg: Msg) {
         Msg::Shortcut(s) => match s {
             crate::Shortcut::Open => pick_file(state, ctx),
             crate::Shortcut::CloseFile => close_file(state, ctx),
-            crate::Shortcut::Install => open_install(state, ctx),
-            crate::Shortcut::Rename => open_rename(state, ctx),
+            crate::Shortcut::Install => open_install(state, ctx, state.active_doc()),
+            crate::Shortcut::Rename => {
+                if let Some(doc) = state.active_doc() {
+                    open_rename(state, ctx, &doc);
+                }
+            }
             crate::Shortcut::Reparse => reparse(state, ctx),
             crate::Shortcut::Settings => open_settings(state, ctx),
             crate::Shortcut::NextDoc => activate_neighbor(state, 1),
             crate::Shortcut::PrevDoc => activate_neighbor(state, -1),
         },
+        Msg::DocShortcut(id, s) => {
+            let Some(doc) = state.doc_by_id(id) else {
+                return;
+            };
+            match s {
+                crate::Shortcut::Install => open_install(state, ctx, Some(doc)),
+                crate::Shortcut::Reparse => reparse_doc(state, ctx, &doc),
+                // 其余的由独立窗口自己处理，或与文档无关（走 `Msg::Shortcut`）
+                _ => {}
+            }
+        }
     }
 }
 

@@ -87,7 +87,7 @@ fn body(state: &AppState) -> Element {
     let content_area = Element::stack()
         .fill()
         .child(empty_state(state).visible_when(move || active.with(|v| v.is_empty())))
-        .child(content(state));
+        .child(doc_content(state, state.active));
     Element::split_opts(
         Axis::Horizontal,
         sidebar(state),
@@ -337,6 +337,11 @@ fn doc_row(state: &AppState, entry: DocEntry) -> Element {
             let id = doc.id;
             move |_| st.set_active(id)
         })
+        .on_context_menu({
+            let st = st.clone();
+            let d = doc.clone();
+            move || actions::doc_menu_items(&st, &d)
+        })
         .child(icon)
         .child(texts)
         .child(side);
@@ -359,9 +364,10 @@ fn doc_row(state: &AppState, entry: DocEntry) -> Element {
 // 内容区：当前文档
 // ---------------------------------------------------------------------------
 
-fn content(state: &AppState) -> Element {
+/// `doc`：0 或 1 个文档，换了就重建。主窗口传当前文档，独立窗口传自己的那个。
+pub fn doc_content(state: &AppState, doc: Signal<Vec<Rc<Doc>>>) -> Element {
     let st = state.clone();
-    Element::host_signal(state.active, move |doc: Rc<Doc>| {
+    Element::host_signal(doc, move |doc: Rc<Doc>| {
         let st = st.clone();
         let info_sig = doc.info;
         let pending =

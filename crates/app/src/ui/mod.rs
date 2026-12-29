@@ -2,6 +2,7 @@
 //!
 //! 共用的小部件（字段行、带图标的分区卡片、可选中文本、复制按钮）放在这里，保证各页视觉一致。
 
+pub mod doc_window;
 pub mod header;
 pub mod install;
 pub mod libs;
@@ -92,10 +93,19 @@ pub fn kind_badge_small(kind: apkinfo_core::info::ArchiveKind) -> Element {
 
 /// 子窗口的自绘标题栏（与主窗同一套）：图标 + 标题 + 关闭。macOS 用系统标题栏，原样返回。
 pub fn window_chrome(title: impl Into<TextContent>, body: Element) -> Element {
+    chrome(title, body, false)
+}
+
+/// 同 [`window_chrome`]，另带最小化与最大化按钮（长期开着的窗口用）。
+pub fn window_chrome_resizable(title: impl Into<TextContent>, body: Element) -> Element {
+    chrome(title, body, true)
+}
+
+fn chrome(title: impl Into<TextContent>, body: Element, min_max: bool) -> Element {
     if cfg!(target_os = "macos") {
         return body;
     }
-    let bar = Element::row()
+    let mut bar = Element::row()
         .width_match()
         .height(40)
         .cross(Align::Stretch)
@@ -116,11 +126,18 @@ pub fn window_chrome(title: impl Into<TextContent>, body: Element) -> Element {
                     Element::label(title)
                         .font_size(14.0)
                         .font_weight(600)
-                        .fg_role(Role::Text),
+                        .fg_role(Role::Text)
+                        .max_lines(1)
+                        .truncate(Truncate::Middle),
                 )
                 .weight(1.0),
-        )
-        .child(Element::window_button(WindowButtonKind::Close).fg_role(Role::TextMuted));
+        );
+    if min_max {
+        bar = bar
+            .child(Element::window_button(WindowButtonKind::Minimize).fg_role(Role::TextMuted))
+            .child(Element::window_button(WindowButtonKind::Maximize).fg_role(Role::TextMuted));
+    }
+    let bar = bar.child(Element::window_button(WindowButtonKind::Close).fg_role(Role::TextMuted));
     Element::col()
         .fill()
         .child(bar)
