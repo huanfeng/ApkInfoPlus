@@ -9,6 +9,7 @@ mod i18n_tests;
 mod icons;
 mod libs;
 mod logging;
+mod rename_template;
 mod state;
 mod text_excerpt;
 mod theme;

@@ -104,6 +104,8 @@ pub struct Config {
     pub install_allow_downgrade: bool,
     pub install_replace: bool,
     pub install_grant: bool,
+    /// 重命名的自定义文件名模板（见 `rename_template`）；空表示用内置默认名。
+    pub rename_template: String,
 }
 
 /// 资源页列表默认占 64%：小窗口下预览面板也够看，列表不至于挤成一条。
@@ -136,6 +138,7 @@ impl Default for Config {
             install_allow_downgrade: false,
             install_replace: true,
             install_grant: false,
+            rename_template: String::new(),
         }
     }
 }

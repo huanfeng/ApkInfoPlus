@@ -109,6 +109,7 @@ struct Watcher {
     adb_source: (Signal<usize>, u64),
     adb_path: (Signal<String>, u64),
     download_source: (Signal<usize>, u64),
+    rename_template: (Signal<String>, u64),
     /// 上次看到的 `download.changed` 版本号。
     dl_changed: u64,
     locales: Vec<String>,
@@ -168,6 +169,10 @@ impl Watcher {
             let p = self.adb_path.0.get();
             state.update_config(|c| c.adb_path = p);
             adb_changed = true;
+        }
+        if changed(&mut self.rename_template) {
+            let t = self.rename_template.0.get();
+            state.update_config(|c| c.rename_template = t);
         }
         if changed(&mut self.download_source) {
             // 只在点下载时读取，这里无需动作；保留比对以免反复触发。
@@ -344,6 +349,7 @@ fn build(state: &AppState) -> Element {
     let enable_sig = state.enable_signature;
     let enable_hash = state.enable_hash;
     let enable_debug = signal(state.cfg(|c| c.enable_debug));
+    let rename_template = signal(state.cfg(|c| c.rename_template.clone()));
     let features = Element::col()
         .width_match()
         .spacing(12)
@@ -381,6 +387,7 @@ fn build(state: &AppState) -> Element {
                         .fg_role(Role::TextSubtle),
                 ),
         ))
+        .child(rename_card(rename_template))
         .child(file_association_card())
         .child(Element::card(
             t!("settings.enable_debug"),
@@ -763,6 +770,7 @@ fn build(state: &AppState) -> Element {
             adb_source: (adb_source, adb_source.version()),
             adb_path: (adb_path, adb_path.version()),
             download_source: (download_source, download_source.version()),
+            rename_template: (rename_template, rename_template.version()),
             dl_changed: state.download.changed.version(),
             locales: locale_ids,
             resolved,
@@ -805,6 +813,60 @@ fn build(state: &AppState) -> Element {
         .child(sidebar)
         .child(Element::divider())
         .child(content.weight(1.0))
+}
+
+/// 「重命名」卡片：自定义文件名模板、占位符按钮（点一下加到末尾）与实时预览。
+fn rename_card(template: Signal<String>) -> Element {
+    use crate::rename_template::{render, unknown_placeholders, Fields, PLACEHOLDERS};
+    let preview = Signal::map(template, |t| {
+        format!("{}.apk", render(t, &Fields::sample()))
+    });
+    let unknown = Signal::map(template, |t| unknown_placeholders(t).join(" "));
+    let blank = move || template.with(|t| t.trim().is_empty());
+    Element::card(
+        t!("settings.rename_template"),
+        Element::col()
+            .width_match()
+            .spacing(8)
+            .child(
+                Element::label(t!("settings.rename_template_desc"))
+                    .font_size(12.5)
+                    .fg_role(Role::TextMuted)
+                    .width_match(),
+            )
+            .child(
+                Element::text_input(template, "{appName}-v{versionName}({versionCode})")
+                    .width_match(),
+            )
+            .child(
+                Element::flow()
+                    .width_match()
+                    .spacing(6)
+                    .run_spacing(6)
+                    .children(PLACEHOLDERS.iter().map(|p| {
+                        let text = format!("{{{p}}}");
+                        Element::button(text.clone())
+                            .small()
+                            .neutral()
+                            .outline_soft()
+                            .on_click(move |_| template.update(|t| t.push_str(&text)))
+                    })),
+            )
+            .child(
+                Element::label(t!("settings.rename_preview", name = preview))
+                    .font_size(12.5)
+                    .fg_role(Role::TextMuted)
+                    .width_match()
+                    .visible_when(move || !blank()),
+            )
+            .child(
+                Element::label(t!("settings.rename_unknown", names = unknown))
+                    .font_size(12.5)
+                    .fg_role(Role::Danger)
+                    .width_match()
+                    .visible_when(move || unknown.with(|u| !u.is_empty())),
+            ),
+    )
 }
 
 /// 「文件关联」卡片：注册 / 取消，以及跳到系统「默认应用」设置（Win10+ 用户选过别的程序时只能去那里改）。

@@ -6,6 +6,7 @@ use windui::core::EventCtx;
 use windui::prelude::*;
 
 use crate::actions;
+use crate::rename_template::{self, Fields};
 use crate::state::{AppState, Doc};
 
 #[derive(Clone)]
@@ -16,6 +17,8 @@ pub struct RenameState {
     /// 改名失败时系统返回的原始错误，代入 `rename.failed` 的 `{error}`。
     pub error_detail: Signal<String>,
     pub focus: Signal<u64>,
+    /// 设置里写了自定义模板：多给一个预设按钮。
+    pub has_custom: Signal<bool>,
     /// 正在改名的文档（打开对话框后用户可能切到别的文档，改的仍是这一个）。
     pub doc_id: std::rc::Rc<std::cell::Cell<u64>>,
 }
@@ -27,6 +30,7 @@ impl RenameState {
             error: signal(""),
             error_detail: signal(String::new()),
             focus: signal(0),
+            has_custom: signal(false),
             doc_id: Default::default(),
         }
     }
@@ -48,59 +52,48 @@ fn current_ext(doc: &Doc) -> String {
     .to_string()
 }
 
-fn preset(doc: &Doc, which: Preset) -> String {
+/// 按模板生成文件名（含扩展名），规则见 [`rename_template`]。
+fn file_name_for(doc: &Doc, template: &str) -> String {
     let Some(info) = doc.current_info() else {
         return String::new();
     };
-    let label = actions::sanitize_file_name(&doc.display_label());
-    let label = if label.is_empty() {
-        info.meta
-            .package_name
-            .clone()
-            .unwrap_or_else(|| "app".into())
-    } else {
-        label
-    };
-    let version = actions::sanitize_file_name(info.meta.version_name.as_deref().unwrap_or(""));
-    let package = actions::sanitize_file_name(info.meta.package_name.as_deref().unwrap_or(""));
-    let ext = current_ext(doc);
-    match which {
-        Preset::Default => format!("{}-{}{}", label, version, ext),
-        Preset::NameOnly => format!("{}{}", label, ext),
-        Preset::NameVersion => format!("{}-v{}{}", label, version, ext),
-        Preset::PackageVersion => format!("{}-{}{}", package, version, ext),
-        Preset::NameVersionAbi => format!(
-            "{}-v{}-{}{}",
-            label,
-            version,
-            abi_tag(&info.meta.native_codes),
-            ext
-        ),
-    }
+    let fields = Fields::new(&doc.display_label(), &info.meta);
+    rename_template::render(template, &fields) + &current_ext(doc)
 }
 
-/// 文件名里的 ABI 段：多个用 `+` 连接；没有原生库（任何架构都能装）写 `noarch`。
-fn abi_tag(abis: &[String]) -> String {
-    if abis.is_empty() {
-        "noarch".into()
-    } else {
-        actions::sanitize_file_name(&abis.join("+"))
-    }
-}
+const DEFAULT_TEMPLATE: &str = "{appName}-{versionName}";
 
-#[derive(Clone, Copy)]
-enum Preset {
-    Default,
-    NameOnly,
-    NameVersion,
-    PackageVersion,
-    NameVersionAbi,
+/// 内置预设：(译文 key, 模板)。
+const PRESETS: [(&str, &str); 7] = [
+    ("rename.default_name", DEFAULT_TEMPLATE),
+    ("rename.app_name_only", "{appName}"),
+    ("rename.name_with_version", "{appName}-v{versionName}"),
+    (
+        "rename.name_full_version",
+        "{appName}-v{versionName}({versionCode})",
+    ),
+    ("rename.package_with_version", "{packageName}-{versionName}"),
+    (
+        "rename.package_full_version",
+        "{packageName}-{versionName}({versionCode})",
+    ),
+    ("rename.name_version_abi", "{appName}-v{versionName}-{abi}"),
+];
+
+/// 用户在设置里写的模板；没写为 `None`。
+fn custom_template(state: &AppState) -> Option<String> {
+    state
+        .cfg(|c| Some(c.rename_template.trim().to_string()))
+        .filter(|t| !t.is_empty())
 }
 
 pub fn open(state: &AppState, doc: &Doc) {
     let rn = &state.rename;
     rn.doc_id.set(doc.id);
-    rn.name.set(preset(doc, Preset::Default));
+    let custom = custom_template(state);
+    rn.has_custom.set(custom.is_some());
+    let template = custom.as_deref().unwrap_or(DEFAULT_TEMPLATE);
+    rn.name.set(file_name_for(doc, template));
     rn.error.set("");
     state.show_rename.set(true);
     rn.focus.update(|n| *n += 1);
@@ -208,20 +201,25 @@ pub fn build_dialog(state: &AppState) -> Element {
     let rn = state.rename.clone();
     let show = state.show_rename;
 
-    let preset_button = |label: &'static str, which: Preset| {
+    // `template` 为 `None`：用设置里的自定义模板
+    let preset_button = |label: &'static str, template: Option<&'static str>| {
         let st = st.clone();
         Element::button(t!(label))
             .small()
             .neutral()
             .outline_soft()
             .on_click(move |_| {
-                if let Some(doc) = target_doc(&st) {
-                    st.rename.name.set(preset(&doc, which));
+                let template = template
+                    .map(str::to_string)
+                    .or_else(|| custom_template(&st));
+                if let (Some(doc), Some(t)) = (target_doc(&st), template) {
+                    st.rename.name.set(file_name_for(&doc, &t));
                 }
                 st.rename.error.set("");
             })
     };
 
+    let has_custom = rn.has_custom;
     let body = Element::col()
         .width_match()
         .spacing(12)
@@ -231,20 +229,12 @@ pub fn build_dialog(state: &AppState) -> Element {
                 .width_match()
                 .spacing(8)
                 .run_spacing(8)
-                .child(preset_button("rename.default_name", Preset::Default))
-                .child(preset_button("rename.app_name_only", Preset::NameOnly))
-                .child(preset_button(
-                    "rename.name_with_version",
-                    Preset::NameVersion,
-                ))
-                .child(preset_button(
-                    "rename.package_with_version",
-                    Preset::PackageVersion,
-                ))
-                .child(preset_button(
-                    "rename.name_version_abi",
-                    Preset::NameVersionAbi,
-                )),
+                .child(preset_button("rename.custom", None).visible_when(move || has_custom.get()))
+                .children(
+                    PRESETS
+                        .iter()
+                        .map(|&(label, template)| preset_button(label, Some(template))),
+                ),
         )
         .child(
             Element::text_input(rn.name, t!("rename.new_file_name"))
@@ -294,13 +284,25 @@ pub fn build_dialog(state: &AppState) -> Element {
 mod tests {
     use super::*;
 
+    /// 预设改用模板后，已有几种的结果不能变。
     #[test]
-    fn abi_tag_joins_or_marks_noarch() {
-        assert_eq!(abi_tag(&[]), "noarch");
-        assert_eq!(abi_tag(&["arm64-v8a".to_string()]), "arm64-v8a");
+    fn presets_keep_their_format() {
+        let f = Fields::sample();
+        let names: Vec<String> = PRESETS
+            .iter()
+            .map(|(_, t)| rename_template::render(t, &f))
+            .collect();
         assert_eq!(
-            abi_tag(&["arm64-v8a".to_string(), "armeabi-v7a".to_string()]),
-            "arm64-v8a+armeabi-v7a"
+            names,
+            [
+                "Example-1.2.0",
+                "Example",
+                "Example-v1.2.0",
+                "Example-v1.2.0(413)",
+                "com.example.app-1.2.0",
+                "com.example.app-1.2.0(413)",
+                "Example-v1.2.0-arm64-v8a",
+            ]
         );
     }
 
