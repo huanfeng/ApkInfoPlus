@@ -13,7 +13,7 @@ same features with enhancements, rebuilt to native desktop standards for size, s
 
 The interface follows the system language automatically — English unless a Chinese locale is detected — and can be switched anytime in Settings (seven languages).
 
-| Overview (Chrome, light) | Library detection (YouTube, dark) |
+| Overview (Tickmate, light) | Library detection (Solitaire, dark) |
 |---|---|
 | ![Overview](docs/images/overview-en.png) | ![Library detection](docs/images/libraries-dark-en.png) |
 
@@ -58,8 +58,8 @@ The interface follows the system language automatically — English unless a Chi
 - Wireless debugging: `adb pair` with a pairing code (Android 11+) and `adb connect` from the device card
 
 **Everyday use**
-- Multiple files open at once via drag-and-drop / command line / arguments passed to a second launch; searchable sidebar, close one or all, each file remembers its active tab
-- File renaming (preset templates, including "name + version + ABI"; invalid characters and name clashes rejected), copy path, show in file manager
+- Multiple files open at once via drag-and-drop / command line / arguments passed to a second launch; searchable sidebar, close one or all, each file remembers its active tab; right-click a file to open it in a new window and compare packages side by side
+- File renaming (several presets, including the full version with versionCode and ABI; a custom template such as `{appName}-v{versionName}({versionCode})` can be set in Settings; invalid characters and name clashes rejected), copy path, show in file manager
 - File associations can be registered from Settings on Windows / Linux; on macOS document types are declared by the .app
 - UI languages: 简体中文 / 繁體中文（台灣、香港）/ English / 日本語 / 한국어 / Русский, instant switching
 
